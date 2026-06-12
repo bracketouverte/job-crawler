@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import type { JobRow, MatchRunManifest, ParsedJobPost, RunCommandOptions, QueueItem, QueueSubtask, QueueTaskStatus } from "./types.js";
@@ -307,6 +307,7 @@ export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: M
     const job = jobs[i];
     const { parsed, parseError } = results[i];
     if (parseError) failedCount++; else parsedCount++;
+    const companyContext = job.job_url ? fetchCompanyContext(job.source_key, job.job_url) : "";
     lines.push(
       JSON.stringify({
         ...sanitizeJob(job),
@@ -327,6 +328,7 @@ export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: M
         url: job.job_url,
         jd_text: buildJdText(parsed, job),
         parse_error: parseError,
+        company_context: companyContext,
       }),
     );
   }
@@ -489,6 +491,18 @@ async function embedRetrieveFilter(inputJsonlPath: string, topK: number): Promis
   } catch {
     return null;
   }
+}
+
+function fetchCompanyContext(sourceKey: string, jobUrl: string): string {
+  try {
+    const r = spawnSync(PYTHON_BIN, [join(MATCHER_DIR, "web_enrichment.py"), sourceKey, jobUrl], {
+      encoding: "utf8", timeout: 15000,
+    });
+    if (r.status === 0 && r.stdout.trim()) return r.stdout.trim();
+  } catch {
+    // best-effort — never block analysis
+  }
+  return "";
 }
 
 export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: string): Promise<void> {

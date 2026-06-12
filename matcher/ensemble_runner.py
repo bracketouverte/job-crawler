@@ -397,17 +397,18 @@ def _scorer_cache_path(cache_dir, job_id, model):
     return Path(cache_dir) / f"{safe_job}__{safe_model}.json"
 
 
-def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_dir=None, job_id=None):
+def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_dir=None, job_id=None, company_context=""):
     if profile_data:
         match_context = build_match_context_from_profile_data(jd_text, profile_data)
     else:
         match_context = build_match_context(jd_text, profile_text)
     match_context["_jd_text"] = jd_text
     system_with_profile = SCORER_SYSTEM + "\n\nCandidate profile:\n" + profile_text
+    context_block = f"\n\n{company_context.strip()}" if company_context and company_context.strip() else ""
     user_msg = (
         "Structured candidate/JD match context:\n\n"
         f"{format_match_context(match_context)}\n\n"
-        f"Analyze this job posting:\n\n{jd_text}"
+        f"Analyze this job posting:\n\n{jd_text}{context_block}"
     )
 
     # Phase 1: parallel scoring — skip models with a cached result from a previous attempt
@@ -475,7 +476,7 @@ def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_
         synth_user = (
             "Structured candidate/JD match context:\n\n"
             f"{format_match_context(match_context)}\n\n"
-            f"Job posting:\n\n{jd_text}\n\nIndependent analyses to synthesize:{analyses_text}"
+            f"Job posting:\n\n{jd_text}{context_block}\n\nIndependent analyses to synthesize:{analyses_text}"
         )
         synth_system = SYNTHESIS_SYSTEM + "\n\nCandidate profile:\n" + profile_text
 
@@ -540,6 +541,7 @@ def _process_one_job(idx, line, profile_text, profile_data, pipeline_tag, cache_
         synthesis, match_context = ensemble_analyze(
             jd_text, profile_text, job_label, profile_data=profile_data,
             cache_dir=cache_dir, job_id=job_id,
+            company_context=job.get("company_context", ""),
         )
         scorecard = synthesis.get("scorecard", {})
         score_100 = score_to_100(scorecard)
