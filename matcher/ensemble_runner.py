@@ -99,12 +99,23 @@ Check C — Explicit must-have requirements with no CV evidence:
 - 1 unmet hard requirement → reduce requirements_coverage by 0.75. Add to gaps with severity: high.
 - Do NOT use transferable skills to satisfy a hard requirement. Example: "3+ years managing eCommerce websites" is NOT satisfied by B2B SaaS experience.
 
+Culture-fit guard — apply before finalizing any blocker:
+- If a requirement uses language indicating personal passion or values — "passionate about", "love", "care about", "genuine interest in", "enthusiasm for", "excited by", "belief in", "connects with" — it is a CULTURE FIT signal, NOT a hard requirement.
+- Never create a hard blocker from a culture-fit signal. Add it to gaps with blocker: false, severity: low. This applies even if the JD says "required".
+
 Check D — Geographic eligibility:
 - Use the structured match context supplied with the JD. It was extracted generically from the candidate profile and JD.
 - If matches.location.status is incompatible → cap workplace_fit at 1.5 and add a blocker with the structured reason.
 - If matches.location.status is compatible → do not invent geographic blockers.
 - Do not infer job location from compensation notes. Compensation geography is not the same as work eligibility.
 - Excluded regions only block the candidate if they overlap the candidate's extracted region(s).
+
+Check E — Niche domain screening risk:
+- Identify whether this role is in a specialist niche where recruiters screen on domain fluency BEFORE technical fit.
+- Niche domains: cannabis/regulated substances, ad tech/programmatic/identity resolution/addressability, trucking/fleet/telematics/IoT logistics, wellness coaching platforms requiring personal passion, investment banking/capital markets/buy-side research, legaltech, govtech, edtech platforms explicitly requiring coding PMs.
+- Trigger ONLY when ALL THREE: (1) role is clearly in one of these niches, (2) JD signals domain fluency as differentiator via niche-specific terminology, (3) candidate has NO direct niche experience.
+- If triggered → reduce target_alignment by 0.75 (subtract, don't cap). Add to gaps with blocker: false, severity: medium: "Niche domain gap: [domain] — recruiter screening risk." Do NOT add to blockers.
+- When in doubt, do NOT trigger.
 
 === END PRE-SCORING CHECKS ===
 """
@@ -181,15 +192,21 @@ def load_profile(profile_dir):
 
 
 def strip_json(content):
+    from json_repair import repair_json
     content = re.sub(r"^```(?:json)?\s*", "", content.strip())
     content = re.sub(r"\s*```$", "", content.strip())
+    # Nemotron thinking=on often prefixes the JSON block with prose — skip to first {
+    brace = content.find("{")
+    if brace > 0:
+        content = content[brace:]
     try:
         return json.loads(content)
-    except Exception:
-        m = re.search(r"\{.*\}", content, re.DOTALL)
-        if m:
-            return json.loads(m.group())
-        raise
+    except json.JSONDecodeError:
+        # Fall back to json_repair for Nemotron artifacts (trailing commas, bare newlines in strings, etc.)
+        repaired = repair_json(content, return_objects=True)
+        if isinstance(repaired, dict):
+            return repaired
+        raise ValueError(f"json_repair could not recover a dict from response")
 
 
 def call_model(model, system, user_content, max_tokens=2000, temperature=0.2, retries=3):
@@ -405,7 +422,10 @@ def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_
                     cached = json.loads(cp.read_text(encoding="utf-8"))
                     sc = cached.get("scorecard", {})
                     avg = round(sum(v.get("score", 0) for v in sc.values()) / max(len(sc), 1), 2)
-                    log(f"[ensemble] {job_label} | scorer {model.split('/')[-1]} | avg={avg} (cached)")
+                    dim_str = " ".join(f"{k[:4]}={v.get('score')}" for k, v in sc.items())
+                    verdict = cached.get("verdict", "?")
+                    blockers = len(cached.get("blockers", []))
+                    log(f"[ensemble] {job_label} | scorer {model.split('/')[-1]} | avg={avg} verdict={verdict} blockers={blockers} | {dim_str} (cached)")
                     return model, cached
                 except Exception:
                     pass  # corrupt cache — re-run
@@ -416,7 +436,10 @@ def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_
             cp.write_text(json.dumps(parsed, ensure_ascii=False), encoding="utf-8")
         sc = parsed.get("scorecard", {})
         avg = round(sum(v.get("score", 0) for v in sc.values()) / max(len(sc), 1), 2)
-        log(f"[ensemble] {job_label} | scorer {model.split('/')[-1]} | avg={avg}")
+        dim_str = " ".join(f"{k[:4]}={v.get('score')}" for k, v in sc.items())
+        verdict = parsed.get("verdict", "?")
+        blockers = len(parsed.get("blockers", []))
+        log(f"[ensemble] {job_label} | scorer {model.split('/')[-1]} | avg={avg} verdict={verdict} blockers={blockers} | {dim_str}")
         return model, parsed
 
     scorer_results = []
@@ -466,9 +489,19 @@ def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_
                     synth_cache_path.write_text(json.dumps(synthesis, ensure_ascii=False), encoding="utf-8")
                 break
             except Exception as e:
+                raw_preview = (synth_raw or "")[:3000].replace("\n", "↵")
+                # Point to the exact error location in the raw string
+                char_pos = getattr(e, "pos", None)
+                if char_pos is not None:
+                    context_start = max(0, char_pos - 80)
+                    context = (synth_raw or "")[context_start:char_pos + 40].replace("\n", "↵")
+                    log(f"[ensemble] {job_label} | synthesis JSON parse error (attempt {synth_attempt}/{synth_retries}): {e} | context@{char_pos}: …{context}…")
+                else:
+                    log(f"[ensemble] {job_label} | synthesis JSON parse error (attempt {synth_attempt}/{synth_retries}): {e}")
+                log(f"[ensemble] {job_label} | synthesis raw (first 3000 chars): {raw_preview}")
                 if synth_attempt == synth_retries:
                     raise
-                log(f"[ensemble] {job_label} | synthesis JSON parse error (attempt {synth_attempt}/{synth_retries}): {e} | retrying…")
+                log(f"[ensemble] {job_label} | retrying…")
         log(f"[ensemble] {job_label} | synthesis done")
 
     return synthesis, match_context

@@ -194,6 +194,11 @@ Contradiction guard — apply before finalizing any blocker:
 - Review the explanation you wrote for each blocker candidate. If your own explanation contains any of the following phrases: "equivalent systems", "adjacent experience", "similar workflows", "transferable experience", "can ramp up", "built similar", "analogous" — then that item MUST NOT be a hard blocker unless the JD explicitly states the exact tool/skill is mandatory with no substitutes.
 - If a contradiction is detected, move the item to `gaps` with severity: low and populate `mitigation` with the bridging path you identified.
 
+Culture-fit guard — apply before finalizing any blocker:
+- If a requirement uses language indicating personal passion, motivation, or values — such as "passionate about", "love", "care about", "genuine interest in", "enthusiasm for", "excited by", "belief in", "connects with" — it is a CULTURE FIT signal, NOT a hard requirement.
+- Never create a hard blocker from a culture-fit signal. Add it to `gaps` with `blocker: false`, `severity: "low"`, and a mitigation noting the candidate can demonstrate alignment in the interview.
+- This applies even if the JD says "required" — culture language overrides hard-requirement framing for the purposes of scoring.
+
 Check C — Explicit must-have requirements with no CV evidence:
 - Scan the JD for requirements phrased as hard requirements: "X+ years of [specific skill/function]", "required", "must have", "experience with [specific platform/domain]".
 - For each such requirement, check whether the CV contains direct evidence — not adjacent, not transferable, but actual matching experience.
@@ -202,6 +207,17 @@ Check C — Explicit must-have requirements with no CV evidence:
 - If 1 hard requirement has no direct evidence → reduce `requirements_coverage` by 0.75 and add to `gaps` with `severity: medium`.
 - Do NOT use "transferable skills" or "adjacent experience" to satisfy a hard requirement. The standard is: did the candidate actually do this specific thing?
 - Example: "3+ years managing eCommerce websites" — a B2B SaaS background does NOT satisfy this. Mark as unmet.
+
+Check E — Niche domain screening risk:
+- Identify whether this role is in a **specialist niche** where recruiters commonly screen candidates on domain fluency BEFORE technical fit — even when domain experience is not listed as a hard requirement.
+- Niche domains that trigger this check: cannabis/regulated substances, ad tech / programmatic advertising / identity resolution / addressability, trucking / fleet / telematics / logistics IoT, clinical healthcare / digital health / wellness coaching platforms, investment banking / capital markets / buy-side research, legaltech, govtech, edtech platforms that explicitly require hands-on coding from the PM.
+- Trigger this check ONLY when ALL THREE are true:
+  1. The role is clearly within one of the above specialist niches.
+  2. The JD signals domain fluency as a differentiator (e.g. mentions niche-specific terminology, tools, or regulatory context that a domain outsider would not know).
+  3. The candidate has NO direct experience in that niche.
+- If triggered → reduce `target_alignment` by 0.75 (do not cap — just subtract). Add to `gaps` with `blocker: false`, `severity: "medium"`: "Niche domain gap: [domain] — recruiter screening risk even without a hard requirement." Do NOT add to `blockers`.
+- Do NOT trigger for broad sectors like fintech, healthcare, or SaaS generally — only for the specialist sub-niches listed above.
+- When in doubt, do NOT trigger — a false positive here is more damaging than a miss.
 
 Check D — Geographic eligibility:
 - Use the structured match context supplied with the JD. It was extracted generically from the candidate profile and JD.
@@ -642,6 +658,49 @@ _CONSULTING_SIGNALS = (
     "bcg", "bain", "kpmg", "pwc", "ernst & young", "big 4", "boutique consulting",
 )
 
+# Niche domains where recruiters screen on domain fluency before technical fit.
+# Each entry: (gap_label, [jd_signal_strings], [cv_counter_signals])
+# Fires only when ≥2 jd_signals present AND no cv_counter_signals found.
+_NICHE_DOMAIN_RULES = [
+    (
+        "ad tech / programmatic / identity resolution",
+        ["addressability", "identity graph", "identity resolution", "programmatic", "zid",
+         "publisher cloud", "match rate", "dsp", "ssp", "uid2", "liveramp", "clean room",
+         "cookieless", "third-party cookies", "gdpr signal loss"],
+        [],
+    ),
+    (
+        "cannabis / regulated substances",
+        ["cannabis", "marijuana", "dispensary", "thc", "cbd", "metrc", "leafly", "weedmaps",
+         "cultivation", "excise tax on cannabis"],
+        [],
+        1,  # threshold override: 1 signal is enough for cannabis
+    ),
+    (
+        "trucking / fleet / telematics / IoT logistics",
+        ["eld", "hours of service", "dot compliance", "fleet telematics", "vehicle tracking",
+         "driver workflow", "dispatch workflow", "load board", "tms", "trailer monitoring",
+         "reefer", "freighttech", "telematics device"],
+        [],
+    ),
+    (
+        "investment banking / capital markets / buy-side research",
+        ["investment banking", "buy-side", "buyside", "sell-side", "sellside", "hedge fund",
+         "private equity", "venture capital", "asset management", "equity research",
+         "financial modeling", "deal sourcing", "due diligence", "pitch deck", "lbo",
+         "expert network", "primary research"],
+        ["investment banking", "capital markets", "hedge fund", "private equity", "asset management"],
+    ),
+    (
+        "wellness coaching / longevity platform",
+        ["longevity", "functional medicine", "wellness coach", "biohacking", "health coach",
+         "preventive health", "wearable health", "personalized wellness"],
+        ["longevity", "wellness", "health coaching"],
+    ),
+]
+
+_NICHE_SIGNAL_THRESHOLD = 2  # ≥ this many JD signals must match to trigger
+
 
 _TOOL_BLOCKER_PATTERNS = re.compile(
     r'\b(unmet hard requirement|hard requirement unmet|missing.*tool|tooling gap|no.*experience with|lacks.*experience with)\b',
@@ -686,6 +745,61 @@ def _remove_softened_tool_blockers(analysis, jd_text):
             "blocker": False,
             "mitigation": "JD uses softening language ('tools like X') — direct tool experience not strictly required.",
         })
+
+
+def _apply_niche_domain_penalty(analysis, jd_text):
+    """Check E — reduce target_alignment when the JD is in a niche domain the candidate lacks.
+
+    Operates on JD text signals only — no LLM involved. Subtracts 0.75 from
+    target_alignment and adds a medium-severity gap (not a blocker).
+    """
+    jd_lower = (jd_text or "").lower()
+    match_context = analysis.get("match_context") or {}
+    cv_text = str(match_context.get("_profile_text", "")).lower()
+
+    def _word_match(text, phrase):
+        """True if phrase appears as a whole word / phrase boundary in text."""
+        import re as _re
+        pattern = r'(?<!\w)' + _re.escape(phrase) + r'(?!\w)'
+        return bool(_re.search(pattern, text))
+
+    for rule in _NICHE_DOMAIN_RULES:
+        gap_label, jd_signals, cv_counter_signals = rule[0], rule[1], rule[2]
+        threshold = rule[3] if len(rule) > 3 else _NICHE_SIGNAL_THRESHOLD
+        # Count how many JD signals appear as whole words/phrases in the JD
+        jd_hits = sum(1 for sig in jd_signals if _word_match(jd_lower, sig))
+        if jd_hits < threshold:
+            continue
+
+        # Check if candidate CV already shows this domain (counter-signals)
+        if any(sig in cv_text for sig in cv_counter_signals):
+            continue
+
+        # Check that the LLM didn't already add a blocker for this domain
+        existing_blockers = [str(b).lower() for b in analysis.get("blockers", [])]
+        if any(gap_label.split("/")[0].strip() in b for b in existing_blockers):
+            continue
+
+        # Apply penalty: subtract 0.75 from target_alignment
+        scorecard = analysis.get("scorecard") or {}
+        target = scorecard.get("target_alignment")
+        if isinstance(target, dict):
+            current = float(target.get("score", 4.0) or 4.0)
+            penalized = round(max(1.0, current - 0.75), 2)
+            target["score"] = penalized
+            target["reason"] = (
+                target.get("reason", "")
+                + f" [Check E] Niche domain penalty ({gap_label}): recruiter screening risk — score reduced by 0.75."
+            ).strip()
+
+        gap_text = f"Niche domain gap: {gap_label} — recruiter may screen before technical fit is evaluated."
+        add_gap_once(analysis, {
+            "gap": gap_text,
+            "severity": "medium",
+            "blocker": False,
+            "mitigation": "Demonstrate domain-adjacent fluency in cover letter; research niche-specific terminology before application.",
+        })
+        break  # Apply at most one niche penalty per job
 
 
 def _remove_consulting_false_positive(analysis, jd_text):
@@ -742,6 +856,7 @@ def apply_match_guardrails(analysis, match_context):
     _remove_consulting_false_positive(analysis, (match_context or {}).get("_jd_text", ""))
     _remove_softened_tool_blockers(analysis, (match_context or {}).get("_jd_text", ""))
     _enforce_hard_blocker_guardrail(analysis)
+    _apply_niche_domain_penalty(analysis, (match_context or {}).get("_jd_text", ""))
 
     if not analysis.get("tool_match"):
         analysis["tool_match"] = [
@@ -769,6 +884,7 @@ def calculate_fit(jd_text, system_prompt, api_key, model, job_label=None, profil
     """Calls the NVIDIA NIM API to compute job fit."""
     match_context = build_match_context(jd_text, profile_text)
     match_context["_jd_text"] = jd_text
+    match_context["_profile_text"] = profile_text
     user_content = (
         "Here is the structured candidate/JD match context. Treat deterministic location compatibility, "
         "must-have vs nice-to-have grouping, and explicit tool mentions as the source of truth unless the JD text clearly contradicts it:\n\n"
