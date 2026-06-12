@@ -509,7 +509,7 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
 
   activeRunIds.add(runId);
 
-  const effectiveMode = mode ?? "claude";
+  const effectiveMode = mode ?? "claude-ensemble";
   const now = new Date().toISOString();
 
   // One QueueItem per job so subtask state never mixes between different positions

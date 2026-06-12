@@ -209,7 +209,7 @@
   /* ── Footer HTML ─────────────────────────────────────────────── */
   // Pipeline metadata: color, label, CSS class, spark color class
   const PIPELINES = {
-    'claude-ensemble': { color: '#4338ca', label: 'Full', btnClass: 'btn-analyze--claude-ens', spark: 'btn-spark--indigo', dur: '~2min' },
+    'claude-ensemble': { color: '#4338ca', label: 'Analyze fit', btnClass: 'btn-analyze--claude-ens', spark: 'btn-spark--indigo', dur: '~5 min' },
   };
 
   function footerHtml(job) {
@@ -546,7 +546,7 @@
     const tier  = scoreTier(score);
     const tierLabel = tier === 'high' ? 'Strong fit' : tier === 'mid' ? 'Partial fit' : 'Weak fit';
     const pct   = Math.round((score / 5) * 100);
-    const pipeline = tag || analysis.pipeline || 'claude';
+    const pipeline = tag || analysis.pipeline || 'claude-ensemble';
 
     const strengths = Array.isArray(analysis.requirement_match)
       ? analysis.requirement_match.slice(0, 4).map(m => `${m.requirement || '—'}: ${m.profile_evidence || '—'}`)
@@ -1024,15 +1024,13 @@
   }
 
   async function analyzeJob(job, _triggerEl, mode) {
-    if (mode === 'claude-ensemble') {
-      const params = new URLSearchParams({ provider: job.provider, source_key: job.source_key, job_id: job.job_id });
-      const probe = await fetch(`/api/job-parsed?${params}`);
-      if (!probe.ok) {
-        openPasteJdModal(job, mode);
-        return;
-      }
+    const params = new URLSearchParams({ provider: job.provider, source_key: job.source_key, job_id: job.job_id });
+    const probe = await fetch(`/api/job-parsed?${params}`);
+    if (!probe.ok) {
+      openPasteJdModal(job, mode);
+      return;
     }
-    const spinnerLabel = mode === 'claude-ensemble' ? 'Analyzing pipeline…' : 'Analyzing…';
+    const spinnerLabel = 'Analyzing fit…';
     setMainBtnSpinner(job, spinnerLabel, mode);
     const comp = companyName(job);
     const notifId = pushNotif(
@@ -1091,7 +1089,7 @@
   }
 
   async function analyzeJobWithJd(job, jdText, mode) {
-    const spinnerLabel = mode === 'claude-ensemble' ? 'Analyzing pipeline…' : 'Analyzing…';
+    const spinnerLabel = 'Analyzing fit…';
     setMainBtnSpinner(job, spinnerLabel, mode);
     const comp = companyName(job);
     const notifId = pushNotif('neutral', `${job.title ?? 'Job'} · ${comp}`,
