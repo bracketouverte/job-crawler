@@ -685,6 +685,12 @@
           </div>
           <div id="panel-jd-body" style="display:none;"></div>
         </section>
+        <section class="panel-section" id="panel-enrich-section">
+          <div class="panel-section-label" id="panel-enrich-toggle" style="cursor:pointer;user-select:none;display:flex;align-items:center;gap:6px;">
+            Company context <span id="panel-enrich-caret" style="opacity:0.5;">▸</span>
+          </div>
+          <div id="panel-enrich-body" style="display:none;"></div>
+        </section>
       </div>
     `;
 
@@ -747,6 +753,58 @@
       jdBody.style.display = open ? 'none' : 'block';
       if (jdCaret) jdCaret.textContent = open ? '▸' : '▾';
       if (!open) loadJdSection();
+    });
+
+    // Company context section
+    const enrichToggle = document.getElementById('panel-enrich-toggle');
+    const enrichBody   = document.getElementById('panel-enrich-body');
+    const enrichCaret  = document.getElementById('panel-enrich-caret');
+    let enrichLoaded = false;
+
+    function renderEnrichContent(context) {
+      if (!context) {
+        return `<div style="font-size:12px;opacity:0.5;padding:4px 0;">No company context found for this job.</div>`;
+      }
+      // Parse sections separated by double newline
+      const sections = context.replace(/^## Company context\n\n?/, '').split(/\n\n+/);
+      return sections.map(section => {
+        const lines = section.trim().split('\n');
+        const header = lines[0];
+        const body   = lines.slice(1).join('\n').trim();
+        // Detect source tag from header
+        let tag = '';
+        if (/glassdoor/i.test(header)) tag = '<span class="enrich-tag enrich-tag--glassdoor">Glassdoor</span>';
+        else if (/levels\.fyi/i.test(header)) tag = '<span class="enrich-tag enrich-tag--levels">Levels.fyi</span>';
+        else if (/job page/i.test(header)) tag = '<span class="enrich-tag enrich-tag--jd">Job page</span>';
+        return `<div class="enrich-block">
+          <div class="enrich-block-header">${tag}</div>
+          <div class="enrich-block-body">${esc(body || lines[0])}</div>
+        </div>`;
+      }).join('');
+    }
+
+    async function loadEnrichSection(force = false) {
+      if (enrichLoaded && !force) return;
+      enrichLoaded = true;
+      enrichBody.innerHTML = '<div style="font-size:12px;padding:6px 0;opacity:0.6;">Fetching…</div>';
+      const params = new URLSearchParams({ provider: job.provider, source_key: job.source_key, job_id: job.job_id });
+      try {
+        const res  = await fetch(`/api/enrich?${params}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Request failed');
+        enrichBody.innerHTML = renderEnrichContent(data.context) +
+          `<button class="btn btn-ghost btn-xs" id="panel-enrich-refresh" style="margin-top:8px;">↺ Refresh</button>`;
+        document.getElementById('panel-enrich-refresh')?.addEventListener('click', () => loadEnrichSection(true));
+      } catch (err) {
+        enrichBody.innerHTML = `<div style="font-size:12px;color:var(--red);">Error: ${esc(err.message)}</div>`;
+      }
+    }
+
+    enrichToggle?.addEventListener('click', () => {
+      const open = enrichBody.style.display !== 'none';
+      enrichBody.style.display = open ? 'none' : 'block';
+      if (enrichCaret) enrichCaret.textContent = open ? '▸' : '▾';
+      if (!open) loadEnrichSection();
     });
   }
 

@@ -1336,6 +1336,16 @@ body {
 .jd-loading { text-align: center; color: var(--muted); padding: 2rem 0; font-size: 13px; }
 .jd-error { color: var(--danger); font-size: 13px; }
 
+/* ── Company context enrichment ──────────────────────────────── */
+.enrich-block { margin-bottom: 10px; }
+.enrich-block-header { margin-bottom: 4px; }
+.enrich-block-body { font-size: 12px; line-height: 1.55; color: var(--ink-2); white-space: pre-wrap; }
+.enrich-tag { display: inline-block; font-size: 10px; font-weight: 600; letter-spacing: .04em;
+  text-transform: uppercase; padding: 1px 6px; border-radius: 3px; }
+.enrich-tag--jd      { background: #e8f4fd; color: #2563eb; }
+.enrich-tag--glassdoor { background: #e8f7ee; color: #16a34a; }
+.enrich-tag--levels  { background: #fef3e2; color: #d97706; }
+
 
 /* ── Multi-run panel ─────────────────────────────────────────── */
 .multi-run-panel {

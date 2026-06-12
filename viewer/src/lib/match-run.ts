@@ -493,7 +493,7 @@ async function embedRetrieveFilter(inputJsonlPath: string, topK: number): Promis
   }
 }
 
-function fetchCompanyContext(sourceKey: string, jobUrl: string): string {
+export function fetchCompanyContext(sourceKey: string, jobUrl: string): string {
   try {
     const r = spawnSync(PYTHON_BIN, [join(MATCHER_DIR, "web_enrichment.py"), sourceKey, jobUrl], {
       encoding: "utf8", timeout: 15000,

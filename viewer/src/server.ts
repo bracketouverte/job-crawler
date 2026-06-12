@@ -45,6 +45,7 @@ import {
   runIdFromItemId,
   parseJobPost,
   persistParsedMetadata,
+  fetchCompanyContext,
 } from "./lib/match-run.js";
 import { readHiddenJobs, writeHiddenJobs } from "./lib/notifications.js";
 import { isCrawlerActive, runSavedSearchAnalyzerOnce } from "./lib/saved-search.js";
@@ -480,6 +481,24 @@ app.get("/api/job-parsed", async (req, res) => {
     res.json(JSON.parse(job.parsed_jd));
   } catch {
     res.status(500).json({ error: "Corrupted parse cache" });
+  }
+});
+
+app.get("/api/enrich", async (req, res) => {
+  const { provider, source_key, job_id } = req.query as Record<string, string>;
+  if (!provider || !source_key || !job_id) {
+    res.status(400).json({ error: "provider, source_key, and job_id are required" });
+    return;
+  }
+  const job = selectJobStatement.get(provider, source_key, job_id) as JobRow | undefined;
+  if (!job) { res.status(404).json({ error: "Job not found" }); return; }
+  if (!job.job_url) { res.status(400).json({ error: "Job has no URL" }); return; }
+
+  try {
+    const context = fetchCompanyContext(job.source_key, job.job_url);
+    res.json({ context, found: context.length > 0 });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
   }
 });
 
