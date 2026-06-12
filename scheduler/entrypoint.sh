@@ -40,7 +40,7 @@ run_crawler() {
 
 maybe_run() {
   minutes=$(last_run_minutes_ago)
-  if [ "$minutes" -lt 110 ]; then
+  if [ "$minutes" -lt 180 ]; then
     echo "[SCHEDULER] Last run was ${minutes}m ago, skipping."
     return
   fi
