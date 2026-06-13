@@ -72,7 +72,7 @@ services:
       NVIDIA_ENSEMBLE_SYNTHESIZER: ${NVIDIA_ENSEMBLE_SYNTHESIZER:-}
       NVIDIA_DEEPSEEK_REASONING_EFFORT: ${NVIDIA_DEEPSEEK_REASONING_EFFORT:-none}
       WEB_ENRICHMENT_STATE_DIR: /app/state/enrichment
-      WEB_ENRICHMENT_BROWSER_SERVICE_URL: http://host.docker.internal:7654
+      BRAVE_SEARCH_API: ${BRAVE_SEARCH_API:-}
     restart: unless-stopped
 
   scheduler:

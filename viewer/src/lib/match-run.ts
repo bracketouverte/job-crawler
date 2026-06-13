@@ -498,9 +498,7 @@ export function fetchCompanyContext(sourceKey: string, jobUrl: string, companyNa
     const args = [join(MATCHER_DIR, "web_enrichment.py"), sourceKey, jobUrl];
     if (companyNameArg) args.push(companyNameArg);
     if (forceRefresh) args.push("--force-refresh");
-    const r = spawnSync(PYTHON_BIN, args, {
-      encoding: "utf8", timeout: 80000,
-    });
+    const r = spawnSync(PYTHON_BIN, args, { encoding: "utf8", timeout: 45000 });
     if (r.status === 0 && r.stdout.trim()) return r.stdout.trim();
   } catch {
     // best-effort — never block analysis
