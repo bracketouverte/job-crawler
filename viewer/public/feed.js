@@ -787,7 +787,13 @@
       if (enrichLoaded && !force) return;
       enrichLoaded = true;
       enrichBody.innerHTML = '<div style="font-size:12px;padding:6px 0;opacity:0.6;">Fetching…</div>';
-      const params = new URLSearchParams({ provider: job.provider, source_key: job.source_key, job_id: job.job_id });
+      const params = new URLSearchParams({
+        provider: job.provider,
+        source_key: job.source_key,
+        job_id: job.job_id,
+        company_name: companyName(job),
+      });
+      if (force) params.set('force', '1');
       try {
         const res  = await fetch(`/api/enrich?${params}`);
         const data = await res.json();

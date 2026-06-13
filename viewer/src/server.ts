@@ -485,7 +485,7 @@ app.get("/api/job-parsed", async (req, res) => {
 });
 
 app.get("/api/enrich", async (req, res) => {
-  const { provider, source_key, job_id } = req.query as Record<string, string>;
+  const { provider, source_key, job_id, company_name, force } = req.query as Record<string, string>;
   if (!provider || !source_key || !job_id) {
     res.status(400).json({ error: "provider, source_key, and job_id are required" });
     return;
@@ -495,7 +495,9 @@ app.get("/api/enrich", async (req, res) => {
   if (!job.job_url) { res.status(400).json({ error: "Job has no URL" }); return; }
 
   try {
-    const context = fetchCompanyContext(job.source_key, job.job_url);
+    const resolvedCompany = company_name || companyName(job);
+    const forceRefresh = force === "1" || force === "true";
+    const context = fetchCompanyContext(job.source_key, job.job_url, resolvedCompany, forceRefresh);
     res.json({ context, found: context.length > 0 });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
