@@ -6,6 +6,50 @@ export const db = new Database(DB_PATH, { fileMustExist: true });
 db.pragma("busy_timeout = 30000");
 db.pragma("journal_mode = WAL");
 
+// Repair the index before any backfill UPDATE can fire the existing FTS triggers.
+db.transaction(() => {
+  db.exec(`
+    CREATE VIRTUAL TABLE IF NOT EXISTS catalog_jobs_fts USING fts5(
+      title,
+      location,
+      content='catalog_jobs',
+      content_rowid='rowid',
+      tokenize='unicode61 remove_diacritics 1'
+    );
+
+    CREATE TRIGGER IF NOT EXISTS catalog_jobs_fts_ai
+    AFTER INSERT ON catalog_jobs BEGIN
+      INSERT INTO catalog_jobs_fts(rowid, title, location) VALUES (new.rowid, new.title, new.location);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS catalog_jobs_fts_ad
+    AFTER DELETE ON catalog_jobs BEGIN
+      INSERT INTO catalog_jobs_fts(catalog_jobs_fts, rowid, title, location) VALUES ('delete', old.rowid, old.title, old.location);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS catalog_jobs_fts_au
+    AFTER UPDATE ON catalog_jobs BEGIN
+      INSERT INTO catalog_jobs_fts(catalog_jobs_fts, rowid, title, location) VALUES ('delete', old.rowid, old.title, old.location);
+      INSERT INTO catalog_jobs_fts(rowid, title, location) VALUES (new.rowid, new.title, new.location);
+    END;
+  `);
+
+  // Older viewers may have indexed only the jobs inserted after their first
+  // startup. Check every existing rowid once, then probe only the smallest rowid.
+  // FTS5's docsize records indexed documents, including those without tokens.
+  const firstAudit = db.pragma("user_version", { simple: true }) === 0;
+  const needsRebuild = db.prepare(`
+    SELECT 1 FROM (SELECT rowid AS id FROM catalog_jobs ORDER BY rowid LIMIT ?) AS jobs
+    WHERE NOT EXISTS (SELECT 1 FROM catalog_jobs_fts_docsize AS d WHERE d.id = jobs.id)
+    LIMIT 1
+  `).get(firstAudit ? -1 : 1);
+  if (needsRebuild) {
+    db.exec("INSERT INTO catalog_jobs_fts(catalog_jobs_fts) VALUES ('rebuild')");
+    console.log("[db] FTS5 index rebuilt");
+  }
+  if (firstAudit) db.pragma("user_version = 1");
+}).immediate();
+
 // Add analysis_score column if it doesn't exist yet (idempotent)
 try {
   db.exec(`ALTER TABLE catalog_jobs ADD COLUMN analysis_score REAL DEFAULT NULL`);
@@ -83,45 +127,6 @@ db.exec(`
 // Add lat/lon columns for geolocation (populated by crawler, idempotent)
 try { db.exec(`ALTER TABLE catalog_jobs ADD COLUMN lat REAL DEFAULT NULL`); } catch { /* exists */ }
 try { db.exec(`ALTER TABLE catalog_jobs ADD COLUMN lon REAL DEFAULT NULL`); } catch { /* exists */ }
-
-// FTS5 virtual table for fast title + location search
-db.exec(`
-  CREATE VIRTUAL TABLE IF NOT EXISTS catalog_jobs_fts USING fts5(
-    title,
-    location,
-    content='catalog_jobs',
-    content_rowid='rowid',
-    tokenize='unicode61 remove_diacritics 1'
-  );
-`);
-
-// Populate FTS index if empty (first boot or after manual rebuild)
-{
-  const ftsCount = (db.prepare("SELECT COUNT(*) as n FROM catalog_jobs_fts").get() as { n: number }).n;
-  if (ftsCount === 0) {
-    db.exec(`INSERT INTO catalog_jobs_fts(rowid, title, location) SELECT rowid, title, location FROM catalog_jobs`);
-    console.log("[db] FTS5 index populated");
-  }
-}
-
-// Triggers to keep FTS index in sync with catalog_jobs
-db.exec(`
-  CREATE TRIGGER IF NOT EXISTS catalog_jobs_fts_ai
-  AFTER INSERT ON catalog_jobs BEGIN
-    INSERT INTO catalog_jobs_fts(rowid, title, location) VALUES (new.rowid, new.title, new.location);
-  END;
-
-  CREATE TRIGGER IF NOT EXISTS catalog_jobs_fts_ad
-  AFTER DELETE ON catalog_jobs BEGIN
-    INSERT INTO catalog_jobs_fts(catalog_jobs_fts, rowid, title, location) VALUES ('delete', old.rowid, old.title, old.location);
-  END;
-
-  CREATE TRIGGER IF NOT EXISTS catalog_jobs_fts_au
-  AFTER UPDATE ON catalog_jobs BEGIN
-    INSERT INTO catalog_jobs_fts(catalog_jobs_fts, rowid, title, location) VALUES ('delete', old.rowid, old.title, old.location);
-    INSERT INTO catalog_jobs_fts(rowid, title, location) VALUES (new.rowid, new.title, new.location);
-  END;
-`);
 
 export const selectJobStatement = db.prepare(
   `SELECT provider, source_key, job_id, title, location, employment_type,
