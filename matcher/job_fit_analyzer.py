@@ -22,7 +22,6 @@ try:
         build_profile_text,
         format_match_context,
     )
-    from job_post_parser import to_jsonld
     from profile_source import load_profile
     from model_pool import POOL, InvalidAnswer, ModelUnavailable, check_analysis, read_content, with_fallbacks
 except ImportError:  # pragma: no cover - package import path
@@ -32,7 +31,6 @@ except ImportError:  # pragma: no cover - package import path
         build_profile_text,
         format_match_context,
     )
-    from .job_post_parser import to_jsonld
     from .profile_source import load_profile
     from .model_pool import POOL, InvalidAnswer, ModelUnavailable, check_analysis, read_content, with_fallbacks
 
@@ -96,16 +94,6 @@ def chat_completions_url():
 
 
 NVIDIA_CHAT_COMPLETIONS_URL = chat_completions_url()
-USE_JSONLD_INPUT = os.environ.get("USE_JSONLD_INPUT", "").lower() in ("1", "true", "yes")
-
-
-def _first_target_role(profile_yml_text: str) -> str:
-    """Extract the first primary target role from profile.yml text (no YAML dep)."""
-    for line in profile_yml_text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("- ") and stripped[2:].strip().startswith('"'):
-            return stripped[2:].strip().strip('"')
-    return ""
 
 
 # ============ CHARGEMENT DES FICHIERS PROFIL ============
@@ -1107,7 +1095,7 @@ def synthesize_jd_text(record):
     return "\n\n".join(section for section in sections if section.strip())
 
 
-def process_batch(input_file, output_file, system_prompt, api_key, models, dry_run=False, profile_text="", pipeline_tag="maverick", profile_data=None):
+def process_batch(input_file, output_file, system_prompt, api_key, models, dry_run=False, profile_text="", pipeline_tag="maverick"):
     """Processes a JSONL file of structured job postings and writes a JSONL of results."""
     total = 0
     succeeded = 0
@@ -1137,12 +1125,8 @@ def process_batch(input_file, output_file, system_prompt, api_key, models, dry_r
 
             job_label = format_job_label(record, line_number=line_number)
             jd_parse_error = record.get("parse_error") or None
-            if USE_JSONLD_INPUT:
-                target_role = _first_target_role((profile_data or {}).get("profile.yml", ""))
-                jd_text = to_jsonld(record, target_role)
-            else:
-                jd_text = synthesize_jd_text(record)
-            log_progress(f"[batch] {job_label} | start processing | jd_chars={len(jd_text)} jsonld={USE_JSONLD_INPUT}")
+            jd_text = synthesize_jd_text(record)
+            log_progress(f"[batch] {job_label} | start processing | jd_chars={len(jd_text)}")
             if not jd_text.strip():
                 analysis = {"score": 0, "error": "empty_job_description"}
                 log_progress(f"[batch] {job_label} | empty job description")
@@ -1243,7 +1227,7 @@ def main():
     if args.jobs_jsonl:
         print(f"📚 Batch analysis: {args.jobs_jsonl}")
         print(f"🧠 NVIDIA model: {models[0]}")
-        summary = process_batch(args.jobs_jsonl, args.results_jsonl, system_prompt, api_key, models, dry_run=args.dry_run, profile_text=profile_text, pipeline_tag=args.pipeline, profile_data=profile_data)
+        summary = process_batch(args.jobs_jsonl, args.results_jsonl, system_prompt, api_key, models, dry_run=args.dry_run, profile_text=profile_text, pipeline_tag=args.pipeline)
         print(json.dumps(summary, ensure_ascii=False))
         return
 
