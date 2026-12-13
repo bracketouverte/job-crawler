@@ -410,7 +410,7 @@ def build_result(url, provider, title, posted_datetime, location, compensation, 
     full_text = str(concept_text or "").strip()
     if len(full_text) > MAX_FULL_TEXT_CHARS:
         full_text = full_text[:MAX_FULL_TEXT_CHARS]
-        cut = [item for item in [*requirements_summary, *nice_to_have_requirements] if item not in full_text]
+        cut = [item for item in [*responsibilities, *requirements_summary, *nice_to_have_requirements] if item not in full_text]
         full_text = "\n- ".join([full_text, *cut])
     return {
         "full_text": full_text or None,

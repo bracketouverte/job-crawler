@@ -340,6 +340,7 @@ app.post("/api/match-runs-with-jd", async (req, res) => {
       title: job.title, company: companyName(job), location: job.location,
       job_url: job.job_url, url: job.job_url,
       jd_text: jd_text.trim(),
+      manual_jd: true,
       parse_error: null,
     });
     await ensureMatchRunDir(runId);

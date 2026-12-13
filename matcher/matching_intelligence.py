@@ -737,7 +737,12 @@ _LOCATION_FILLER_RE = re.compile(r"\b(?:remote|fully|100%|hybrid|on-?site|only|w
 
 def _is_foreign(location: str, home: set[str]) -> bool:
     """True if every part of the location reads entirely as "[one city,] foreign country"."""
+    if re.search(r"\b(?:exclu|except|outside|not\b|non\b|no\b)", location, flags=re.I):
+        return False
     for part in re.split(r"[;|/•&\n]|\b(?:or|and)\b", location, flags=re.I):
+        # "NYC, Remote - Canada" names two places
+        if re.search(r"\w.*\bremote\b.*\w", part, flags=re.I) and len(re.findall(r"[,():–—-]", part)) > 1:
+            return False
         words = [re.sub(r"\s+", " ", _LOCATION_FILLER_RE.sub(" ", word).replace(".", "")).strip(" \t-–—").lower()
                  for word in re.split(r"[,():–—-]", re.sub(r"on-site", "onsite", part, flags=re.I))]
         words = [word for word in words if word]
@@ -759,6 +764,8 @@ def _home_country(profile_yml: str) -> str | None:
     country = str(location.get("country") or "").strip().lower().replace(".", "") if isinstance(location, dict) else ""
     code = next((code for code, aliases in COUNTRY_ALIASES.items() if country in [a.replace(".", "") for a in aliases]), None)
     stated = _country_codes_in_text(str(candidate.get("location") or "")) if isinstance(candidate, dict) else []
+    if code != "US" and isinstance(candidate, dict) and _us_regions_in_text(str(candidate.get("location") or ""), include_ambiguous=False):
+        return None
     return None if stated and stated != [code] else code
 
 

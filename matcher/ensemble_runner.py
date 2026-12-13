@@ -528,7 +528,8 @@ def _process_one_job(idx, line, profile_text, profile_data, pipeline_tag, cache_
         log(f"[ensemble-batch] {job_label} | empty jd_text")
         return idx, None, "empty"
 
-    reason = foreign_location(
+    # An ad that could not be read, or whose text was pasted by hand, may say more than its location field
+    reason = None if jd_parse_error or job.get("manual_jd") else foreign_location(
         [job.get("location"), job.get("catalog_location"), job.get("applicant_location")], (profile_data or {}).get("profile.yml", ""))
     if reason:
         log(f"[ensemble-batch] {job_label} | skipped, no model called | {reason}")

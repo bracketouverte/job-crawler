@@ -235,6 +235,7 @@ export function buildJdText(parsed: ParsedJobPost, job: JobRow): string {
   add("Company", companyName(job));
   add("Provider", job.provider);
   add("Location", parsed.location ?? job.location);
+  add("Applicant location", parsed.applicant_location);
   add("Employment type", parsed.employment_type ?? job.employment_type);
   add("Workplace type", parsed.workplace_type);
   add("Compensation", isRealCompensation(parsed.compensation) ? parsed.compensation : sanitizeJob(job).compensation);
@@ -307,7 +308,7 @@ export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: M
                 results[idx] = { parsed: storedParsed ?? {}, parseError };
               })
           : appendMatchRunLog(runId, `[parse] ${jobLabel} | failed | Missing job URL`).then(() => {
-              results[idx] = { parsed: {}, parseError: "Missing job URL" };
+              results[idx] = { parsed: storedParsed ?? {}, parseError: "Missing job URL" };
             });
 
         task.then(() => {
@@ -466,6 +467,7 @@ export async function executeMatchRunFromInput(runId: string, mode?: string): Pr
     const ruledOut = ruledOutKeys(results);
     const modelSucceeded = matchedCount > ruledOut.size;
     if (failedCount > 0 && !modelSucceeded) {
+      await persistRunResults(runId, results.filter((row) => row.ruled_out_by_location), notifyDiscordForScore);
       throw new Error([...new Set(errorByJobKey.values())].join(" | "));
     }
     recordRunOutcome(modelSucceeded, errorByJobKey.values());
@@ -636,6 +638,7 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
     const ruledOut = ruledOutKeys(results);
     const modelSucceeded = matchedCount > ruledOut.size;
     if (failedCount > 0 && !modelSucceeded) {
+      await persistRunResults(runId, results.filter((row) => row.ruled_out_by_location), notifyDiscordForScore);
       throw new Error([...new Set(errorByJobKey.values())].join(" | "));
     }
     recordRunOutcome(modelSucceeded, errorByJobKey.values());
