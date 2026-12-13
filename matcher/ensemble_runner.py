@@ -16,6 +16,7 @@ try:
         format_match_context,
     )
     from job_post_parser import to_jsonld
+    from model_pool import MIN_SCORERS, SCORERS, SYNTHESIZER, ModelUnavailable, check_response, with_fallbacks
 except ImportError:  # pragma: no cover - package import path
     from .matching_intelligence import (
         build_match_context,
@@ -24,6 +25,7 @@ except ImportError:  # pragma: no cover - package import path
         format_match_context,
     )
     from .job_post_parser import to_jsonld
+    from .model_pool import MIN_SCORERS, SCORERS, SYNTHESIZER, ModelUnavailable, check_response, with_fallbacks
 
 BASE_DIR = Path(__file__).parent
 DEFAULT_PROFILE_DIR = "career-ops"
@@ -62,24 +64,6 @@ def chat_completions_url():
 
 
 CHAT_COMPLETIONS_URL = chat_completions_url()
-DEFAULT_SCORERS = [
-    "meta/llama-4-maverick-17b-128e-instruct",
-    "moonshotai/kimi-k2.6",
-    "nvidia/llama-3.3-nemotron-super-49b-v1.5",
-]
-DEFAULT_SYNTHESIZER = "nvidia/llama-3.3-nemotron-super-49b-v1.5"
-
-
-def csv_env(name, default):
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return default
-    values = [item.strip() for item in raw.split(",") if item.strip()]
-    return values or default
-
-
-SCORERS = csv_env("NVIDIA_ENSEMBLE_SCORERS", DEFAULT_SCORERS)
-SYNTHESIZER = os.environ.get("NVIDIA_ENSEMBLE_SYNTHESIZER", DEFAULT_SYNTHESIZER).strip() or DEFAULT_SYNTHESIZER
 
 _PRE_SCORING_CHECKS = """
 === PRE-SCORING CHECKS (apply before assigning dimension scores) ===
@@ -209,7 +193,30 @@ def strip_json(content):
         raise ValueError(f"json_repair could not recover a dict from response")
 
 
-def call_model(model, system, user_content, max_tokens=2000, temperature=0.2, retries=3):
+SCORECARD_DIMENSIONS = (
+    "core_skills", "relevant_experience", "target_alignment",
+    "seniority_fit", "workplace_fit", "requirements_coverage",
+)
+
+
+def parse_analysis(raw):
+    """strip_json() plus a completeness check: it happily repairs a truncated answer."""
+    parsed = strip_json(raw)
+    scorecard = parsed.get("scorecard") or {}
+    missing = [
+        d for d in SCORECARD_DIMENSIONS
+        if not isinstance(scorecard.get(d), dict) or not isinstance(scorecard[d].get("score"), (int, float))
+    ]
+    if missing or not parsed.get("verdict"):
+        raise ValueError(f"incomplete analysis, missing: {', '.join(missing) or 'verdict'}")
+    return parsed
+
+
+# Reasoning models spend 4-8k tokens thinking before the JSON; a lower limit truncates them.
+MAX_OUTPUT_TOKENS = 12000
+
+
+def call_model(model, system, user_content, max_tokens=MAX_OUTPUT_TOKENS, temperature=0.2, retries=3):
     payload = {
         "model": model,
         "messages": [
@@ -219,20 +226,18 @@ def call_model(model, system, user_content, max_tokens=2000, temperature=0.2, re
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
-    # nemotron-super returns content=null unless thinking mode is explicitly on
-    if "nemotron-super" in model:
-        payload["nvext"] = {"thinking": "on"}
     headers = {"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"}
     for attempt in range(1, retries + 1):
         try:
             r = requests.post(CHAT_COMPLETIONS_URL, headers=headers, json=payload, timeout=180)
-            r.raise_for_status()
+            check_response(r, model)
             msg = r.json()["choices"][0]["message"]
-            # nemotron-super with thinking=on puts output in content; fallback to reasoning_content
             content = msg.get("content") or msg.get("reasoning_content", "") or ""
             if not content.strip():
                 raise ValueError("empty response content from model")
             return content
+        except (ModelUnavailable, requests.exceptions.Timeout):
+            raise  # retrying costs minutes for nothing: let the caller use another model
         except Exception as e:
             if attempt == retries:
                 raise
@@ -431,7 +436,7 @@ def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_
                 except Exception:
                     pass  # corrupt cache — re-run
         raw = call_model(model, system_with_profile, user_msg)
-        parsed = strip_json(raw)
+        parsed = parse_analysis(raw)
         if cache_dir and job_id:
             cp = _scorer_cache_path(cache_dir, job_id, model)
             cp.write_text(json.dumps(parsed, ensure_ascii=False), encoding="utf-8")
@@ -443,22 +448,27 @@ def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_
         log(f"[ensemble] {job_label} | scorer {model.split('/')[-1]} | avg={avg} verdict={verdict} blockers={blockers} | {dim_str}")
         return model, parsed
 
+    # Each scorer that fails is replaced by the next model of the pool
     scorer_results = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(SCORERS)) as pool:
-        futures = {pool.submit(run_scorer, m): m for m in SCORERS}
-        for f in concurrent.futures.as_completed(futures):
-            model = futures[f]
-            try:
-                _, parsed = f.result()
-                scorer_results.append({"model": model, "result": parsed})
-            except Exception as e:
-                log(f"[ensemble] {job_label} | scorer {model.split('/')[-1]} | error: {e}")
+    candidates = with_fallbacks(SCORERS)
+    while candidates and len(scorer_results) < len(SCORERS):
+        missing = len(SCORERS) - len(scorer_results)
+        batch, candidates = candidates[:missing], candidates[missing:]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(batch)) as pool:
+            futures = {pool.submit(run_scorer, m): m for m in batch}
+            for f in concurrent.futures.as_completed(futures):
+                model = futures[f]
+                try:
+                    _, parsed = f.result()
+                    scorer_results.append({"model": model, "result": parsed})
+                except Exception as e:
+                    log(f"[ensemble] {job_label} | scorer {model.split('/')[-1]} | error: {e}")
 
-    if not scorer_results:
-        raise RuntimeError("All scorers failed")
+    if len(scorer_results) < MIN_SCORERS:
+        raise RuntimeError(f"Not enough scorers: {len(scorer_results)} answered, {MIN_SCORERS} required")
 
     # Phase 2: synthesis — also cacheable
-    synth_cache_path = (_scorer_cache_path(cache_dir, job_id, f"{SYNTHESIZER}__synthesis") if cache_dir and job_id else None)
+    synth_cache_path = (_scorer_cache_path(cache_dir, job_id, "synthesis") if cache_dir and job_id else None)
     synthesis = None
     if synth_cache_path and synth_cache_path.exists():
         try:
@@ -480,31 +490,30 @@ def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_
         )
         synth_system = SYNTHESIS_SYSTEM + "\n\nCandidate profile:\n" + profile_text
 
-        log(f"[ensemble] {job_label} | synthesizing with {SYNTHESIZER.split('/')[-1]}…")
-        synth_retries = 3
-        for synth_attempt in range(1, synth_retries + 1):
-            synth_raw = call_model(SYNTHESIZER, synth_system, synth_user, max_tokens=2000, temperature=0.1)
+        synth_candidates = with_fallbacks([SYNTHESIZER])[:3]
+        for synth_model in synth_candidates:
+            log(f"[ensemble] {job_label} | synthesizing with {synth_model.split('/')[-1]}…")
+            synth_raw = ""
             try:
-                synthesis = strip_json(synth_raw)
+                synth_raw = call_model(synth_model, synth_system, synth_user, temperature=0.1)
+                synthesis = parse_analysis(synth_raw)
+                synthesis["_synthesizer"] = synth_model
                 if synth_cache_path:
                     synth_cache_path.write_text(json.dumps(synthesis, ensure_ascii=False), encoding="utf-8")
                 break
             except Exception as e:
-                raw_preview = (synth_raw or "")[:3000].replace("\n", "↵")
-                # Point to the exact error location in the raw string
-                char_pos = getattr(e, "pos", None)
-                if char_pos is not None:
-                    context_start = max(0, char_pos - 80)
-                    context = (synth_raw or "")[context_start:char_pos + 40].replace("\n", "↵")
-                    log(f"[ensemble] {job_label} | synthesis JSON parse error (attempt {synth_attempt}/{synth_retries}): {e} | context@{char_pos}: …{context}…")
-                else:
-                    log(f"[ensemble] {job_label} | synthesis JSON parse error (attempt {synth_attempt}/{synth_retries}): {e}")
-                log(f"[ensemble] {job_label} | synthesis raw (first 3000 chars): {raw_preview}")
-                if synth_attempt == synth_retries:
-                    raise
-                log(f"[ensemble] {job_label} | retrying…")
+                synthesis = None
+                log(f"[ensemble] {job_label} | synthesis failed with {synth_model.split('/')[-1]}: {e}")
+                if synth_raw:
+                    log(f"[ensemble] {job_label} | synthesis raw (first 3000 chars): {synth_raw[:3000]}".replace("\n", "↵"))
+        if synthesis is None:
+            raise RuntimeError(f"Synthesis failed with {len(synth_candidates)} models")
         log(f"[ensemble] {job_label} | synthesis done")
 
+    synthesis["_models"] = {
+        "scorers": sorted(r["model"] for r in scorer_results),
+        "synthesizer": synthesis.pop("_synthesizer", None),
+    }
     return synthesis, match_context
 
 
@@ -566,6 +575,7 @@ def _process_one_job(idx, line, profile_text, profile_data, pipeline_tag, cache_
             "standout_differentiator": synthesis.get("remarques", ""),
             "remarques": synthesis.get("remarques", ""),
             "pipeline": pipeline_tag,
+            "models": synthesis["_models"],
             **({"jd_parse_error": jd_parse_error} if jd_parse_error else {}),
         }
         analysis = apply_match_guardrails(analysis, match_context)
@@ -586,11 +596,9 @@ def _process_one_job(idx, line, profile_text, profile_data, pipeline_tag, cache_
         }
         log(f"[ensemble-batch] {job_label} | done | score={score_100} verdict={verdict} elapsed={row['elapsed']}s")
         # Clean up scorer cache now that the job succeeded
-        for m in SCORERS:
+        for m in [*with_fallbacks(SCORERS), "synthesis"]:
             try: _scorer_cache_path(cache_dir, job_id, m).unlink(missing_ok=True)
             except Exception: pass
-        try: _scorer_cache_path(cache_dir, job_id, f"{SYNTHESIZER}__synthesis").unlink(missing_ok=True)
-        except Exception: pass
         return idx, row, "ok"
     except Exception as e:
         log(f"[ensemble-batch] {job_label} | error: {e}")

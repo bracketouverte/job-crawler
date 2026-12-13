@@ -22,6 +22,7 @@ import {
   matchRunLogPath,
   executeMatchRun,
 } from "./match-run.js";
+import { scoringBlockedReason } from "./model-health.js";
 import { readQueue } from "./queue.js";
 
 export async function readSavedSearches(): Promise<SavedSearch[]> {
@@ -105,7 +106,7 @@ export async function runSavedSearchAnalyzerOnce(): Promise<void> {
   if (!SAVED_SEARCH_ANALYZER_ENABLED || savedSearchAnalyzerPaused || savedSearchAnalyzerBusy || activeRunIds.size > 0) {
     return;
   }
-  if (await isCrawlerActive()) {
+  if (scoringBlockedReason() !== null || await isCrawlerActive()) {
     return;
   }
 

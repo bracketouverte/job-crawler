@@ -1,0 +1,12 @@
+{
+  "pool": [
+    "thinkingmachines/inkling-2-mini",
+    "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "poolside/laguna-xs-2.1",
+    "nvidia/nemotron-3-ultra-550b-a55b",
+    "minimaxai/minimax-m3.1-flash",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+  ],
+  "scorers": 3,
+  "min_scorers": 2
+}

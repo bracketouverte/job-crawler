@@ -100,7 +100,7 @@ docker compose run --rm matcher \
   -p /app
 ```
 
-The default quick-fit pipeline uses `meta/llama-4-maverick-17b-128e-instruct`. A separate full-fit ensemble pipeline is available under `matcher/ensemble_runner.py` for multi-model scoring plus synthesis.
+Models and their fallback order are defined in `matcher/models.json`. A separate full-fit ensemble pipeline is available under `matcher/ensemble_runner.py` for multi-model scoring plus synthesis.
 
 `CAREER_OPS_DIR` is configured in `.env` and `.env.example`, so each user can choose their own local folder name under `matcher/`. Those generated profile files are intentionally not tracked in Git.
 

@@ -69,6 +69,12 @@ docker compose run --rm crawler --providers greenhouse --sample 1
 # Matcher : éval déterministe, sans appel LLM (nécessite career-ops/)
 docker compose run --rm eval
 
+# Matcher : tests du choix et du remplacement des modèles, sans réseau
+docker compose run --rm --entrypoint python matcher -m unittest test_model_pool
+
+# Matcher : état réel des modèles (nécessite NVIDIA_API_KEY)
+docker compose run --rm --entrypoint python matcher model_pool.py
+
 # Viewer : vérification des types et build. Aucun test automatisé
 docker compose build viewer
 
@@ -101,7 +107,7 @@ Dans un worktree de tâche, ne pas utiliser `docker compose up viewer` : il pren
 - **`source_key` Workday** : contient des `/`. Passer les identifiants d'offre en query params, jamais dans le chemin.
 - **Discord** : une URL malformée fait rejeter tout le message (400). `companyWebsite()` renvoie déjà `https://…` ; ne renseigner `url` que si elle commence par `http://` ou `https://`.
 - **iCIMS** : le sitemap ne fournit ni lieu, ni type de contrat, ni salaire, ni date de publication.
-- **Modèles LLM** : lire `docs/llm-models.md` avant d'en changer.
+- **Modèles LLM** : `matcher/models.json` est la seule source (matcher et viewer). Ne jamais coder un nom de modèle ailleurs. Le catalogue NVIDIA liste des modèles qu'on ne peut pas appeler : seul un vrai appel fait foi. Lire `docs/llm-models.md` avant d'en changer.
 
 ## Façon de travailler
 

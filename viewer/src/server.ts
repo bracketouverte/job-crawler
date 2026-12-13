@@ -8,6 +8,8 @@ import type { JobRow, MatchJobKey, StatsRow } from "./lib/types.js";
 import { readQueue, upsertQueueItem, removeQueueItem } from "./lib/queue.js";
 import { startRetryScheduler } from "./lib/retry-scheduler.js";
 import {
+  ENSEMBLE_SCORERS,
+  ENSEMBLE_SYNTHESIZER,
   PORT,
   STATE_DIR,
   SAVED_SEARCH_ANALYZER_ENABLED,
@@ -48,6 +50,7 @@ import {
   fetchCompanyContext,
 } from "./lib/match-run.js";
 import { readHiddenJobs, writeHiddenJobs } from "./lib/notifications.js";
+import { modelHealth, scoringBlockedReason, startModelHealthChecks } from "./lib/model-health.js";
 import { isCrawlerActive, runSavedSearchAnalyzerOnce } from "./lib/saved-search.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -219,10 +222,8 @@ app.get("/api/crawl-status", async (_req, res) => {
 });
 
 app.get("/api/config", (_req, res) => {
-  const scorers = (process.env.NVIDIA_ENSEMBLE_SCORERS || "meta/llama-4-maverick-17b-128e-instruct,moonshotai/kimi-k2.6,nvidia/llama-3.3-nemotron-super-49b-v1.5")
-    .split(",").map((s) => s.trim().split("/").pop() ?? s.trim()).filter(Boolean);
-  const synthesizer = (process.env.NVIDIA_ENSEMBLE_SYNTHESIZER || "nvidia/llama-3.3-nemotron-super-49b-v1.5")
-    .trim().split("/").pop() ?? "";
+  const scorers = ENSEMBLE_SCORERS.map((m) => m.split("/").pop() ?? m);
+  const synthesizer = ENSEMBLE_SYNTHESIZER.split("/").pop() ?? "";
   res.json({
     logoDevPublishableKey: LOGO_DEV_PUBLISHABLE_KEY || null,
     hasLogoDevBrandSearch: Boolean(LOGO_DEV_SECRET_KEY),
@@ -378,8 +379,13 @@ app.get("/api/match-runs/:id/results", async (req, res) => {
   });
 });
 
+app.get("/api/model-health", (_req, res) => {
+  res.json(modelHealth());
+});
+
 app.get("/api/auto-analyzer", (_req, res) => {
   res.json({
+    blocked_reason: scoringBlockedReason(),
     enabled: SAVED_SEARCH_ANALYZER_ENABLED,
     paused: savedSearchAnalyzerPaused,
     busy: savedSearchAnalyzerBusy,
@@ -601,6 +607,7 @@ app.listen(PORT, async () => {
   await markOrphanedRunsFailed();
   startRetryScheduler();
   console.log(`viewer listening on http://localhost:${PORT}`);
+  await startModelHealthChecks();
   if (SAVED_SEARCH_ANALYZER_ENABLED) {
     setTimeout(() => void runSavedSearchAnalyzerOnce(), 5000);
     setInterval(() => void runSavedSearchAnalyzerOnce(), SAVED_SEARCH_ANALYZER_INTERVAL_MS);

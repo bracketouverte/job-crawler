@@ -948,6 +948,10 @@
         aaBtn.textContent = paused ? '▶ Auto-analyze' : '⏸ Auto-analyze';
         aaBtn.className = `qi-autoanalyze-btn${paused ? ' qi-aa-paused' : ' qi-aa-running'}`;
         aaBtn.title = paused ? 'Resume auto-analyze' : 'Pause auto-analyze';
+        if (status.blocked_reason) {
+          aaBtn.textContent = '⚠ Auto-analyze blocked';
+          aaBtn.title = `Scoring unavailable: ${status.blocked_reason}`;
+        }
         if (lastAutoAnalyzerPaused !== paused) {
           aaBtn.onclick = async () => {
             try { await fetch('/api/auto-analyzer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paused: !paused }) }); } catch {}

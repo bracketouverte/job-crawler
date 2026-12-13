@@ -3,6 +3,9 @@ import { join } from "node:path";
 import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import type { JobRow, MatchRunManifest, ParsedJobPost, RunCommandOptions, QueueItem, QueueSubtask, QueueTaskStatus } from "./types.js";
 import {
+  ENSEMBLE_SCORERS,
+  ENSEMBLE_SYNTHESIZER,
+  SINGLE_MODEL,
   SKIP_TIERS,
   MATCH_RUNS_DIR,
   MATCHER_DIR,
@@ -15,6 +18,7 @@ import { db, updateParsedMetadataStatement, sanitizeJob, isRealCompensation } fr
 import { companyName } from "./company.js";
 import { persistRunResults } from "./analysis.js";
 import { notifyDiscordForScore } from "./notifications.js";
+import { requestModelCheck } from "./model-health.js";
 import { readQueue, upsertQueueItem } from "./queue.js";
 
 export function matchRunDir(runId: string): string {
@@ -458,6 +462,7 @@ export async function executeMatchRunFromInput(runId: string, mode?: string): Pr
       matched_count: matchedCount, failed_count: results.length - matchedCount });
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
+    if (errMsg.startsWith("Not enough scorers")) requestModelCheck();
     console.error(`executeMatchRunFromInput ${runId} error:`, err);
     const nextAttempt = (queueItems[0]?.attempt ?? 0) + 1;
     const isPermanent = nextAttempt >= (queueItems[0]?.max_attempts ?? 3);
@@ -681,6 +686,7 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
     });
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
+    if (errMsg.startsWith("Not enough scorers")) requestModelCheck();
     await markAllFinished("error", errMsg);
     await writeManifest({
       ...manifest,
@@ -712,44 +718,27 @@ export function killRun(runId: string): boolean {
 
 // --- Queue helpers ---
 
-const ENSEMBLE_SCORER_LABELS: Record<string, string> = {
-  "llama-4-maverick-17b-128e-instruct": "Maverick scorer",
-  "kimi-k2.6": "Kimi-K2.6 scorer",
-  "llama-3.3-nemotron-super-49b-v1.5": "Nemotron scorer",
-};
-
 function shortModelName(fullId: string): string {
   return fullId.split("/").pop() ?? fullId;
 }
 
 function buildSubtasks(mode: string): QueueSubtask[] {
   if (mode === "claude-ensemble") {
-    const scorerEnv = process.env.NVIDIA_ENSEMBLE_SCORERS || "meta/llama-4-maverick-17b-128e-instruct,moonshotai/kimi-k2.6,nvidia/llama-3.3-nemotron-super-49b-v1.5";
-    const synthEnv = process.env.NVIDIA_ENSEMBLE_SYNTHESIZER || "nvidia/llama-3.3-nemotron-super-49b-v1.5";
-    const scorerIds = ["scorer:maverick", "scorer:kimi", "scorer:nemotron"];
-    const scorerSubtasks = scorerEnv.split(",").map((m, i) => ({
-      id: scorerIds[i] ?? `scorer:${i}`,
-      label: `${shortModelName(m.trim())} (scorer)`,
+    const scorerSubtasks = ENSEMBLE_SCORERS.map((m) => ({
+      id: `scorer:${shortModelName(m)}`,
+      label: `${shortModelName(m)} (scorer)`,
       status: "todo" as QueueTaskStatus,
     }));
     return [
       ...scorerSubtasks,
-      { id: "synthesis", label: `${shortModelName(synthEnv)} (synthesis)`, status: "todo" },
+      { id: "synthesis", label: `${shortModelName(ENSEMBLE_SYNTHESIZER)} (synthesis)`, status: "todo" },
       { id: "discord", label: "Discord push", status: "todo" },
     ];
   }
-  const singleModel = process.env.NVIDIA_MODEL ?? "llama-4-maverick-17b-128e-instruct";
   return [
-    { id: "model:claude", label: `${shortModelName(singleModel)} (scorer)`, status: "todo" },
+    { id: "model:claude", label: `${shortModelName(SINGLE_MODEL)} (scorer)`, status: "todo" },
     { id: "discord", label: "Discord push", status: "todo" },
   ];
-}
-
-function scorerSubtaskId(modelName: string): string | null {
-  if (modelName.includes("maverick")) return "scorer:maverick";
-  if (modelName.includes("kimi")) return "scorer:kimi";
-  if (modelName.includes("nemotron")) return "scorer:nemotron";
-  return null;
 }
 
 // jobLabel matches the Python log format: "Company | Title"
@@ -796,15 +785,13 @@ function makeLogLineHandler(
     // scorer done
     const scorerDone = line.match(/\|\s*scorer\s+([\w\-./]+)\s*\|\s*avg=/i);
     if (scorerDone) {
-      const id = scorerSubtaskId(scorerDone[1]);
-      if (id) update({}, id, { status: "done", finished_at: new Date().toISOString() });
+      update({}, `scorer:${scorerDone[1]}`, { status: "done", finished_at: new Date().toISOString() });
       return;
     }
     // scorer error
     const scorerErr = line.match(/\|\s*scorer\s+([\w\-./]+)\s*\|\s*error[:\s]/i);
     if (scorerErr) {
-      const id = scorerSubtaskId(scorerErr[1]);
-      if (id) update({}, id, { status: "error", finished_at: new Date().toISOString() });
+      update({}, `scorer:${scorerErr[1]}`, { status: "error", finished_at: new Date().toISOString() });
       return;
     }
     // synthesizing

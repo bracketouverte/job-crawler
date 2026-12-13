@@ -15,6 +15,13 @@ export const RETRY_QUEUE_PATH = process.env.RETRY_QUEUE_PATH ?? join(STATE_DIR, 
 export const MATCHER_DIR = process.env.MATCHER_DIR ?? "/matcher";
 export const PYTHON_BIN = process.env.PYTHON_BIN ?? "python3";
 export const CAREER_OPS_DIR = process.env.CAREER_OPS_DIR?.trim() ?? "career-ops";
+// Same source and overrides as matcher/model_pool.py
+const modelConfig = JSON.parse(readFileSync(join(MATCHER_DIR, "models.json"), "utf-8")) as { pool: string[]; scorers: number };
+const envScorers = (process.env.NVIDIA_ENSEMBLE_SCORERS ?? "").split(",").map((m) => m.trim()).filter(Boolean);
+export const ENSEMBLE_SCORERS = envScorers.length > 0 ? envScorers : modelConfig.pool.slice(0, modelConfig.scorers);
+export const ENSEMBLE_SYNTHESIZER = process.env.NVIDIA_ENSEMBLE_SYNTHESIZER?.trim() || modelConfig.pool[0]!;
+export const SINGLE_MODEL = process.env.NVIDIA_MODEL?.trim() || modelConfig.pool[0]!;
+export const MODEL_HEALTH_PATH = process.env.MODEL_HEALTH_PATH ?? join(STATE_DIR, "model-health.json");
 export const LOGO_DEV_PUBLISHABLE_KEY = process.env.LOGO_DEV_PUBLISHABLE_KEY?.trim() ?? "";
 export const LOGO_DEV_SECRET_KEY = process.env.LOGO_DEV_SECRET_KEY?.trim() ?? "";
 export const PORT = parseInt(process.env.PORT ?? "3000", 10);

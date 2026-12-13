@@ -23,6 +23,7 @@ try:
         format_match_context,
     )
     from job_post_parser import to_jsonld
+    from model_pool import POOL, ModelUnavailable, check_response
 except ImportError:  # pragma: no cover - package import path
     from .matching_intelligence import (
         build_match_context,
@@ -31,10 +32,11 @@ except ImportError:  # pragma: no cover - package import path
         format_match_context,
     )
     from .job_post_parser import to_jsonld
+    from .model_pool import POOL, ModelUnavailable, check_response
 
 # ============ CONFIGURATION ============
 DEFAULT_NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
-DEFAULT_MODEL = "meta/llama-4-maverick-17b-128e-instruct"
+DEFAULT_MODEL = POOL[0]
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_PROFILE_DIR = os.environ.get("CAREER_OPS_DIR", "career-ops")
 DEFAULT_DIMENSION_SCORE = 3.0
@@ -899,7 +901,7 @@ def calculate_fit(jd_text, system_prompt, api_key, model, job_label=None, profil
             {"role": "user", "content": user_content}
         ],
         "temperature": 0.2,
-        "max_tokens": 2600,
+        "max_tokens": 12000,
         "response_format": {"type": "json_object"}
     }
 
@@ -913,8 +915,8 @@ def calculate_fit(jd_text, system_prompt, api_key, model, job_label=None, profil
         try:
             if job_label:
                 log_progress(f"[match] {job_label} | calling NVIDIA NIM | attempt {attempt}/{MAX_RETRIES}")
-            response = requests.post(NVIDIA_CHAT_COMPLETIONS_URL, headers=headers, json=payload, timeout=60)
-            response.raise_for_status()
+            response = requests.post(NVIDIA_CHAT_COMPLETIONS_URL, headers=headers, json=payload, timeout=180)
+            check_response(response, model)
 
             result = response.json()
             content = result["choices"][0]["message"]["content"]
@@ -932,6 +934,9 @@ def calculate_fit(jd_text, system_prompt, api_key, model, job_label=None, profil
                 )
             return normalized
 
+        except ModelUnavailable as e:
+            last_error = str(e)
+            break
         except json.JSONDecodeError:
             last_error = "non_json_response"
             log_progress(f"[match] {job_label or 'job'} | non-JSON response | attempt {attempt}/{MAX_RETRIES}")
@@ -946,7 +951,7 @@ def calculate_fit(jd_text, system_prompt, api_key, model, job_label=None, profil
             time.sleep(wait)
 
     if job_label:
-        log_progress(f"[match] {job_label} | failed after {MAX_RETRIES} attempts")
+        log_progress(f"[match] {job_label} | failed after {attempt} attempt(s): {last_error}")
     return {
         "score": 0,
         "scorecard": normalize_scorecard({}),
@@ -1217,7 +1222,7 @@ def main():
     parser.add_argument("--jobs-jsonl", help="JSONL file of structured job postings to analyze in batch")
     parser.add_argument("--results-jsonl", help="JSONL output file for batch results")
     parser.add_argument("-p", "--profile-dir", default=DEFAULT_PROFILE_DIR, help=f"Directory containing profile files (default: {DEFAULT_PROFILE_DIR})")
-    parser.add_argument("--model", default=os.environ.get("NVIDIA_MODEL", DEFAULT_MODEL), help=f"Modele NVIDIA NIM (defaut: {DEFAULT_MODEL})")
+    parser.add_argument("--model", default=os.environ.get("NVIDIA_MODEL") or DEFAULT_MODEL, help=f"Modele NVIDIA NIM (defaut: {DEFAULT_MODEL})")
     parser.add_argument("--dry-run", action="store_true", help="Simulate without API call")
     parser.add_argument("--pipeline", default="maverick", help="Pipeline tag written to output (default: maverick)")
 
