@@ -19,7 +19,8 @@ let running = false;
 
 let health: ModelHealth | null = (() => {
   try {
-    return JSON.parse(readFileSync(MODEL_HEALTH_PATH, "utf8")) as ModelHealth;
+    const saved = JSON.parse(readFileSync(MODEL_HEALTH_PATH, "utf8")) as ModelHealth;
+    return typeof saved.usable === "number" ? saved : null;
   } catch {
     return null;
   }
@@ -38,6 +39,11 @@ export function scoringBlockedReason(): string | null {
   return health === null ? "models not checked yet" : health.blocked_reason;
 }
 
+function raise(alert: string): void {
+  pendingAlerts.push(alert);
+  save().catch((error) => console.error("[model-health]", error));
+}
+
 /**
  * Feed back what real runs say: `scored` when at least one job got a score, plus the errors.
  * A lack of models triggers a check at the next tick; repeated failures are reported even
@@ -45,12 +51,12 @@ export function scoringBlockedReason(): string | null {
  */
 export function recordRunOutcome(scored: boolean, errors: Iterable<string>): void {
   const all = [...errors];
-  if (all.some((e) => /^(Not enough scorers|Synthesis failed)/.test(e))) recheckRequested = true;
+  if (all.some((e) => /Not enough scorers|Synthesis failed/.test(e))) recheckRequested = true;
   if (scored) {
-    if (failedRuns >= ALERT_AFTER_FAILED_RUNS) pendingAlerts.push("✅ Analyses work again");
+    if (failedRuns >= ALERT_AFTER_FAILED_RUNS) raise("✅ Analyses work again");
     failedRuns = 0;
   } else if (all.length > 0 && ++failedRuns === ALERT_AFTER_FAILED_RUNS) {
-    pendingAlerts.push(`🛑 ${failedRuns} analyses in a row failed: ${all[0]!.slice(0, 300)}`);
+    raise(`🛑 ${failedRuns} analyses in a row failed: ${all[0]!.slice(0, 300)}`);
   }
 }
 
@@ -90,6 +96,7 @@ async function checkModels(): Promise<void> {
   try {
     const { stdout } = await execFileAsync(PYTHON_BIN, [join(MATCHER_DIR, "model_pool.py")], { timeout: 10 * 60_000 });
     const report = JSON.parse(stdout) as ModelReport;
+    if (typeof report.usable !== "number" || typeof report.min_scorers !== "number") throw new Error("invalid report");
     health = {
       ...report,
       catalogue: report.catalogue ?? previous?.catalogue ?? null,

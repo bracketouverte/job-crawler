@@ -383,9 +383,7 @@ def apply_match_guardrails(analysis, match_context):
 
 
 def _scorer_cache_path(cache_dir, job_id, model):
-    safe_model = re.sub(r"[^a-zA-Z0-9_\-]", "_", model)
-    safe_job = re.sub(r"[^a-zA-Z0-9_\-]", "_", str(job_id))
-    return Path(cache_dir) / f"{safe_job}__{safe_model}.json"
+    return Path(cache_dir) / (hashlib.sha256(f"{job_id}\n{model}".encode()).hexdigest() + ".json")
 
 
 def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_dir=None, job_id=None, company_context=""):
@@ -481,8 +479,9 @@ def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_
         )
         synth_system = SYNTHESIS_SYSTEM + "\n\nCandidate profile:\n" + profile_text
 
-        # Models that just failed to score come last
-        synth_candidates = sorted(with_fallbacks([SYNTHESIZER]), key=lambda m: m in failed)
+        # Then the models that just answered; those that just failed come last
+        answered = [r["model"] for r in scorer_results]
+        synth_candidates = sorted(with_fallbacks([SYNTHESIZER, *answered]), key=lambda m: m in failed)
         for synth_model in synth_candidates:
             log(f"[ensemble] {job_label} | synthesizing with {synth_model.split('/')[-1]}…")
             synth_raw = ""
@@ -526,6 +525,7 @@ def _process_one_job(idx, line, profile_text, profile_data, pipeline_tag, cache_
     job_id = job.get("job_id", "?")
     title = job.get("title", "?")
     job_label = f"#{i} {source_key} | {title}"
+    cache_id = f"{provider}|{source_key}|{job_id}"  # job_id alone is not unique across sources
     jd_parse_error = job.get("parse_error") or None
     if USE_JSONLD_INPUT:
         jd_text = to_jsonld(job, _first_target_role(profile_data))
@@ -541,7 +541,7 @@ def _process_one_job(idx, line, profile_text, profile_data, pipeline_tag, cache_
     try:
         synthesis, match_context = ensemble_analyze(
             jd_text, profile_text, job_label, profile_data=profile_data,
-            cache_dir=cache_dir, job_id=job_id,
+            cache_dir=cache_dir, job_id=cache_id,
             company_context=job.get("company_context", ""),
         )
         scorecard = synthesis.get("scorecard", {})
@@ -589,7 +589,7 @@ def _process_one_job(idx, line, profile_text, profile_data, pipeline_tag, cache_
         log(f"[ensemble-batch] {job_label} | done | score={score_100} verdict={verdict} elapsed={row['elapsed']}s")
         # Clean up scorer cache now that the job succeeded
         for m in [*with_fallbacks(SCORERS), "synthesis"]:
-            try: _scorer_cache_path(cache_dir, job_id, m).unlink(missing_ok=True)
+            try: _scorer_cache_path(cache_dir, cache_id, m).unlink(missing_ok=True)
             except Exception: pass
         return idx, row, "ok"
     except Exception as e:

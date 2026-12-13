@@ -1,3 +1,4 @@
+import { activeRunIds } from "./config.js";
 import { readQueue, upsertQueueItem, removeQueueItem } from "./queue.js";
 import { scoringBlockedReason } from "./model-health.js";
 import { notifyDiscordForScore } from "./notifications.js";
@@ -44,12 +45,20 @@ async function tick(): Promise<void> {
     (item) => item.status === "retrying" && item.next_retry_at && new Date(item.next_retry_at).getTime() <= now,
   );
 
+  const relaunched = new Set<string>();
   for (const item of due) {
     // Discord-only retry items have a single "discord" subtask and carry the row in error field
     const isDiscordOnly = item.subtasks.length === 1 && item.subtasks[0]?.id === "discord";
 
     // Keep the remaining attempts for when models answer again
     if (!isDiscordOnly && scoringBlockedReason() !== null) continue;
+
+    // A retry scores the whole run again: once is enough for all its jobs
+    const runId = item.id.includes(":") ? item.id.slice(0, item.id.indexOf(":")) : item.id;
+    if (!isDiscordOnly) {
+      if (relaunched.has(runId) || activeRunIds.has(runId)) continue;
+      relaunched.add(runId);
+    }
 
     // Mark as running before we start so concurrent ticks don't double-fire
     await upsertQueueItem({ ...item, status: "running", updated_at: new Date().toISOString() });
@@ -61,7 +70,6 @@ async function tick(): Promise<void> {
 
     try {
       const executeMatchRunFromInput = await getExecuteMatchRunFromInput();
-      const runId = item.id.includes(":") ? item.id.slice(0, item.id.indexOf(":")) : item.id;
       await executeMatchRunFromInput(runId, item.mode);
       // On success executeMatchRun updates the queue item status to "done" itself
     } catch (e) {

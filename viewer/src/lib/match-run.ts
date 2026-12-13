@@ -441,7 +441,7 @@ export async function executeMatchRunFromInput(runId: string, mode?: string): Pr
     const failedCount = results.filter((row) => row.status === "error").length;
     const errorByJobKey = rowErrors(results);
     if (results.length > 0 && matchedCount === 0 && failedCount === results.length) {
-      throw new Error([...errorByJobKey.values()][0]);
+      throw new Error([...new Set(errorByJobKey.values())].join(" | "));
     }
     recordRunOutcome(matchedCount > 0, errorByJobKey.values());
 
@@ -656,7 +656,7 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
     const failedCount = results.length - matchedCount;
     const errorByJobKey = rowErrors(results);
     if (results.length > 0 && matchedCount === 0 && failedCount === results.length) {
-      throw new Error([...errorByJobKey.values()][0]);
+      throw new Error([...new Set(errorByJobKey.values())].join(" | "));
     }
     recordRunOutcome(matchedCount > 0, errorByJobKey.values());
 
@@ -758,7 +758,8 @@ function rowErrors(results: Array<Record<string, unknown>>): Map<string, string>
 function finishedItem(item: QueueItem, scores: Map<string, number>, errors: Map<string, string>): QueueItem {
   const finished_at = new Date().toISOString();
   const score = scores.get(item.job_key);
-  const error = errors.get(item.job_key);
+  const error = errors.get(item.job_key)
+    ?? (score === undefined ? "Not scored: filtered out before scoring, or empty job description" : undefined);
   return {
     ...item,
     status: error === undefined ? "done" : "permanent_error",

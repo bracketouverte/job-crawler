@@ -66,11 +66,14 @@ def check_response(response, model):
 def read_content(response, model):
     """The final answer of a chat completion, or an exception: never a partial or empty one."""
     check_response(response, model)
-    choice = response.json()["choices"][0]
-    if choice.get("finish_reason") == "length":
+    try:
+        choice = response.json()["choices"][0]
+        finish_reason, content = choice.get("finish_reason"), choice["message"].get("content")
+    except (ValueError, LookupError, TypeError, AttributeError) as e:
+        raise InvalidAnswer(f"{model} answer malformed: {type(e).__name__}") from e
+    if finish_reason == "length":
         raise InvalidAnswer(f"{model} answer truncated")
-    content = choice["message"].get("content") or ""
-    if not content.strip():
+    if not isinstance(content, str) or not content.strip():
         raise InvalidAnswer(f"{model} answer empty")
     return content
 
@@ -88,8 +91,9 @@ def check_analysis(parsed):
     # Wording varies between models ("maybe"...): only its presence is checked.
     if not isinstance(parsed.get("verdict"), str) or not parsed["verdict"].strip():
         raise InvalidAnswer("invalid analysis: no verdict")
-    if not isinstance(parsed.get("blockers"), list):
-        raise InvalidAnswer("invalid analysis: no blockers list")
+    blockers = parsed.get("blockers")
+    if not isinstance(blockers, list) or not all(isinstance(b, (str, dict)) for b in blockers):
+        raise InvalidAnswer("invalid analysis: no valid blockers list")
     return parsed
 
 

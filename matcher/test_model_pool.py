@@ -2,7 +2,6 @@
 import json
 import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
 import ensemble_runner as runner
@@ -18,7 +17,7 @@ PROFILE = {f: "" for f in ("profile.yml", "portals.yml", "cv.md", "_profile.md")
 
 
 class FakeApi:
-    """Stands in for requests.post: behaviour maps a model to an HTTP code, a content, or a whole choice."""
+    """Stands in for requests.post: behaviour maps a model to an HTTP code, a content, a choice, or the whole list of choices."""
 
     def __init__(self, behaviour):
         self.behaviour, self.calls = behaviour, []
@@ -33,7 +32,7 @@ class FakeApi:
             response.raise_for_status.side_effect = runner.requests.HTTPError(str(outcome))
         else:
             choice = outcome if isinstance(outcome, dict) else {"finish_reason": "stop", "message": {"content": outcome}}
-            response.json.return_value = {"choices": [choice]}
+            response.json.return_value = {"choices": outcome if isinstance(outcome, list) else [choice]}
         return response
 
 
@@ -68,7 +67,8 @@ class GuardrailTest(unittest.TestCase):
 
     def test_unusable_answers_are_not_scores(self):
         off_scale = GOOD.replace("4.0", "8")
-        for answer in (CUT, off_scale, GOOD.replace("4.0", "true"), GOOD.replace("4.0", "NaN"), "{}", "", None):
+        for answer in (CUT, off_scale, GOOD.replace("4.0", "true"), GOOD.replace("4.0", "NaN"),
+                       GOOD.replace("[]", "[null]"), "{}", "", None, []):
             with self.subTest(answer=answer):
                 models, calls = self.analyze({"c": answer})
                 self.assertEqual(models["scorers"], ["a", "b", "d"])
@@ -81,6 +81,19 @@ class GuardrailTest(unittest.TestCase):
         models, _ = self.analyze({"a": 410, "b": 410, "c": 410})
         self.assertEqual(models, {"scorers": ["d", "e"], "synthesizer": "d"})
 
+    def test_scorers_outside_the_pool_can_synthesize(self):
+        with mock.patch("ensemble_runner.SCORERS", ["x", "y"]):
+            models, _ = self.analyze({m: 410 for m in "abcde"})
+        self.assertEqual(models, {"scorers": ["x", "y"], "synthesizer": "x"})
+
+    def test_same_job_id_in_two_sources_does_not_share_its_cache(self):
+        jobs = [json.dumps({"provider": "p", "source_key": s, "job_id": "1", "title": s, "jd_text": f"Role at {s}"}) for s in "AB"]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("ensemble_runner.ensemble_analyze", side_effect=RuntimeError) as analyze:
+            for i, line in enumerate(jobs):
+                runner._process_one_job(i, line, "", PROFILE, "t", tmp)
+        paths = {runner._scorer_cache_path("", c.kwargs["job_id"], "a") for c in analyze.call_args_list}
+        self.assertEqual(len(paths), 2)
+
     def test_cache_is_checked_and_synthesis_matches_its_scorers(self):
         with tempfile.TemporaryDirectory() as tmp:
             def analyze(behaviour):
@@ -91,7 +104,7 @@ class GuardrailTest(unittest.TestCase):
             models, calls = analyze({})
             self.assertEqual(models["scorers"], ["a", "b", "c"])
             self.assertEqual(calls.count("a"), 1)  # synthesized again: it came from a, b, d
-            (Path(tmp) / "j__b.json").write_text("{}")
+            runner._scorer_cache_path(tmp, "j", "b").write_text("{}")
             _, calls = analyze({})
             self.assertIn("b", calls)
 
@@ -105,7 +118,7 @@ class GuardrailTest(unittest.TestCase):
         def fit(behaviour, models):
             with mock.patch("job_fit_analyzer.requests.post", FakeApi(behaviour)):
                 return single.calculate_fit("Remote PM role", "system", "key", models)
-        self.assertEqual(fit({"a": 410, "b": None, "c": CUT}, ["a", "b", "c", "d"])["models"]["scorers"], ["d"])
+        self.assertEqual(fit({"a": 410, "b": [], "c": CUT}, ["a", "b", "c", "d"])["models"]["scorers"], ["d"])
         failed = fit({"a": None}, ["a"])
         self.assertTrue(failed["erreur"])
         self.assertEqual(failed["score"], 0)
