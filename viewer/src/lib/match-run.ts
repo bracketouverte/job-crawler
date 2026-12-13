@@ -211,6 +211,10 @@ export function persistParsedMetadata(job: JobRow, parsed: ParsedJobPost): void 
   }
 }
 
+function hasWholeAd(parsed: ParsedJobPost): boolean {
+  return Boolean(parsed.full_text || (parsed.responsibilities?.length && parsed.requirements_summary?.length));
+}
+
 export function buildJdText(parsed: ParsedJobPost, job: JobRow): string {
   const responsibilities = Array.isArray(parsed.responsibilities) ? parsed.responsibilities : [];
   const requirements = Array.isArray(parsed.requirements_summary) ? parsed.requirements_summary : [];
@@ -238,6 +242,10 @@ export function buildJdText(parsed: ParsedJobPost, job: JobRow): string {
   add("JD concepts", concepts.join(", "));
   add("Technical tools mentioned", technicalTools.join(", "));
 
+  if (parsed.full_text) {
+    sections.push(`Job description:\n${parsed.full_text}`);
+    return sections.join("\n\n"); // already holds every section
+  }
   if (responsibilities.length > 0) {
     sections.push(`Responsibilities:\n${responsibilities.map((item) => `- ${item}`).join("\n")}`);
   }
@@ -246,9 +254,6 @@ export function buildJdText(parsed: ParsedJobPost, job: JobRow): string {
   }
   if (niceToHave.length > 0) {
     sections.push(`Nice-to-have:\n${niceToHave.map((item) => `- ${item}`).join("\n")}`);
-  }
-  if (parsed.full_text) {
-    sections.push(`Job description:\n${parsed.full_text}`);
   }
 
   return sections.join("\n\n");
@@ -274,8 +279,7 @@ export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: M
 
         const storedParsed = job.parsed_jd ? (() => { try { return JSON.parse(job.parsed_jd) as ParsedJobPost; } catch { return null; } })() : null;
         // Ads stored before full_text existed may lack a section: read those again.
-        const complete = storedParsed && (storedParsed.full_text || (storedParsed.responsibilities?.length && storedParsed.requirements_summary?.length));
-        const cachedParsed = complete ? storedParsed : null;
+        const cachedParsed = storedParsed && hasWholeAd(storedParsed) ? storedParsed : null;
 
         const task: Promise<void> = cachedParsed
           ? appendMatchRunLog(runId, `[parse] ${jobLabel} | cached`).then(() => {
@@ -289,13 +293,17 @@ export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: M
                   runId,
                   `[parse] ${jobLabel} | success | provider=${parsed.provider ?? job.provider} title=${parsed.title ?? job.title ?? "n/a"}`,
                 );
+                if (storedParsed && !hasWholeAd(parsed)) {
+                  results[idx] = { parsed: storedParsed, parseError: null };
+                  return;
+                }
                 persistParsedMetadata(job, parsed);
                 results[idx] = { parsed, parseError: null };
               })
               .catch(async (error) => {
                 const parseError = error instanceof Error ? error.message : String(error);
                 await appendMatchRunLog(runId, `[parse] ${jobLabel} | failed | ${parseError}`);
-                results[idx] = { parsed: {}, parseError };
+                results[idx] = { parsed: storedParsed ?? {}, parseError };
               })
           : appendMatchRunLog(runId, `[parse] ${jobLabel} | failed | Missing job URL`).then(() => {
               results[idx] = { parsed: {}, parseError: "Missing job URL" };

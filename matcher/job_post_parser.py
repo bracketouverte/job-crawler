@@ -586,16 +586,13 @@ def parse_lever(url):
         elif heading in REQUIREMENT_KEYWORDS:
             requirements = bulletize(lines, limit=12)
 
+    # Some boards only fill the HTML version of a field.
     description_text = "\n\n".join(
-        part for part in (
-            job.get("openingPlain"),
-            job.get("descriptionPlain"),
-            job.get("descriptionBodyPlain"),
-            job.get("additionalPlain"),
-        ) if part
+        text for text in (
+            (job.get(f"{name}Plain") or "").strip() or "\n".join(html_to_lines(job.get(name) or ""))
+            for name in ("opening", "description", "descriptionBody", "additional")
+        ) if text
     )
-    if not description_text.strip():  # some boards only fill the HTML version
-        description_text = "\n".join(html_to_lines(str(job.get("description") or "")))
     lists_text = "\n\n".join(
         "\n".join([str(section.get("text", "")), *html_to_lines(str(section.get("content", "")))])
         for section in job.get("lists") or []
@@ -653,9 +650,60 @@ def parse_bamboohr(url):
     )
 
 
-def parse_generic_jobposting(url):
-    raw = fetch_text(url)
-    provider = detect_provider_from_page(raw) or detect_provider(url)
+def build_from_html(url, provider, title, posted, location, compensation, workplace, employment, description, requirements_html=""):
+    """Result for APIs that return HTML, with the requirements in a separate field when the employer filled it."""
+    sections = extract_sections_from_html(description)
+    requirements, nice_to_have = split_requirement_sections(sections)
+    if requirements_html:
+        requirements = bulletize(html_to_lines(requirements_html), limit=12) or requirements
+    text = "\n".join(html_to_lines(f"{description}\n{requirements_html}"))
+    return build_result(
+        url=url,
+        provider=provider,
+        title=title,
+        posted_datetime=posted,
+        location=location,
+        compensation=infer_compensation(compensation, text),
+        workplace_type=infer_workplace_type(workplace, location, text),
+        employment_type=infer_employment_type(employment, text),
+        responsibilities=bulletize(select_section(sections, RESPONSIBILITY_KEYWORDS)),
+        requirements_summary=requirements,
+        nice_to_have_requirements=nice_to_have,
+        concept_text=text,
+    )
+
+
+def parse_smartrecruiters(url, source_key, job_id):
+    job = fetch_json(f"https://api.smartrecruiters.com/v1/companies/{source_key}/postings/{job_id}")
+    texts = {name: (section or {}).get("text") or "" for name, section in ((job.get("jobAd") or {}).get("sections") or {}).items()
+             if isinstance(section, dict)}
+    place = job.get("location") or {}
+    workplace = "remote" if place.get("remote") else "hybrid" if place.get("hybrid") else None
+    return build_from_html(
+        url, "smartrecruiters", job.get("name"), job.get("releasedDate"),
+        ", ".join(str(part) for part in (place.get("city"), place.get("region"), place.get("country")) if part) or None,
+        None, workplace, (job.get("typeOfEmployment") or {}).get("label"),
+        "\n".join(texts.get(name, "") for name in ("jobDescription", "additionalInformation")),
+        texts.get("qualifications", ""),
+    )
+
+
+def parse_workable(url, source_key, job_id):
+    shortcode = urlparse(url).path.rstrip("/").rsplit("/", 1)[-1] or job_id
+    job = fetch_json(f"https://apply.workable.com/api/v2/accounts/{source_key}/jobs/{shortcode}")
+    place = job.get("location") or {}
+    return build_from_html(
+        url, "workable", job.get("title"), job.get("published"),
+        ", ".join(str(part) for part in (place.get("city"), place.get("region"), place.get("country")) if part) or None,
+        None, job.get("workplace"), job.get("type"),
+        "\n".join(job.get(name) or "" for name in ("description", "benefits")), job.get("requirements") or "",
+    )
+
+
+def parse_generic_jobposting(url, provider=None):
+    # iCIMS only exposes the ad in the page meant for its iframe.
+    raw = fetch_text(f"{url}{'&' if '?' in url else '?'}in_iframe=1" if provider == "icims" else url)
+    provider = provider or detect_provider_from_page(raw) or detect_provider(url)
     jobposting = extract_jobposting_ld_json(raw)
     if jobposting is None:
         raise ValueError(f"Could not find JobPosting structured data for URL: {url}")
@@ -813,17 +861,22 @@ def to_jsonld(record: dict, target_role: str = "") -> str:
 def parse_url(url, provider=None, source_key=None, job_id=None):
     if provider == "greenhouse":
         return parse_greenhouse(url, source_key, job_id)
-    try:
-        provider = detect_provider(url)
-    except ValueError:
-        provider = None
+    if not provider:
+        try:
+            provider = detect_provider(url)
+        except ValueError:
+            provider = None
     if provider == "greenhouse":
         return parse_greenhouse(url)
+    if provider == "smartrecruiters" and source_key and job_id:
+        return parse_smartrecruiters(url, source_key, job_id)
+    if provider == "workable" and source_key:
+        return parse_workable(url, source_key, job_id)
     if provider == "lever":
         return parse_lever(url)
     if provider == "bamboohr":
         return parse_bamboohr(url)
-    return parse_generic_jobposting(url)
+    return parse_generic_jobposting(url, provider)
 
 
 def main():

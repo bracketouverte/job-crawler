@@ -1312,7 +1312,7 @@ body {
   color: var(--muted);
   font-family: "JetBrains Mono", ui-monospace, monospace;
 }
-.jd-field-value { font-size: 13px; color: var(--ink-2); line-height: 1.5; }
+.jd-field-value { white-space: pre-line; font-size: 13px; color: var(--ink-2); line-height: 1.5; }
 .jd-field-list {
   margin: 0;
   padding-left: 1.1rem;

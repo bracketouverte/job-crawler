@@ -78,7 +78,7 @@ export async function findNextSavedSearchJob(): Promise<{ job: JobRow; search: S
       const jobs = db
         .prepare(
           `SELECT provider, source_key, job_id, title, location, employment_type,
-                  compensation, department, job_url, updated_at, posted_at, first_seen_at, last_seen_at
+                  compensation, department, job_url, updated_at, posted_at, first_seen_at, last_seen_at, parsed_jd
            FROM catalog_jobs ${where}
            ORDER BY COALESCE(posted_at, first_seen_at) DESC
            LIMIT ? OFFSET ?`,

@@ -1848,6 +1848,7 @@
       chips('JD concepts', data.jd_concepts),
       list('Responsibilities', data.responsibilities),
       list('Requirements', data.requirements_summary),
+      field('Description', data.full_text),
     ].filter(Boolean).join('') || '<div class="jd-error">No structured data returned.</div>';
   }
 

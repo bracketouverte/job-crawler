@@ -39,6 +39,27 @@ class ParserTest(unittest.TestCase):
         with mock.patch.object(parser, "fetch_json", return_value=[job]):
             self.assertIn("Own the roadmap", parser.parse_url("https://jobs.lever.co/acme/x")["full_text"])
 
+    def test_smartrecruiters_and_workable_read_their_api(self):
+        sr = {"name": "PM", "location": {"city": "Miami", "remote": True}, "jobAd": {"sections": {
+            "jobDescription": {"text": "<p>Own the roadmap</p>"}, "qualifications": {"text": "<li>5 years in product</li>"}}}}
+        wk = {"title": "PM", "workplace": "remote", "description": "<p>Own the roadmap</p>", "requirements": "<li>5 years in product</li>"}
+        for provider, url, payload, api in (
+            ("smartrecruiters", "https://api.smartrecruiters.com/v1/companies/acme/postings/7", sr, "/companies/acme/postings/7"),
+            ("workable", "https://apply.workable.com/j/ABC", wk, "/accounts/acme/jobs/ABC"),
+        ):
+            with mock.patch.object(parser, "fetch_json", return_value=payload) as call:
+                result = parser.parse_url(url, provider, "acme", "7")
+            self.assertIn(api, call.call_args.args[0])
+            self.assertEqual(result["requirements_summary"], ["5 years in product"])
+            self.assertIn("Own the roadmap", result["full_text"])
+
+    def test_icims_keeps_its_provider_and_reads_the_iframe_page(self):
+        page = '<script type="application/ld+json">{"@type":"JobPosting","title":"PM","description":"<p>Own the roadmap</p>"}</script>'
+        with mock.patch.object(parser, "fetch_text", return_value=page) as call:
+            result = parser.parse_url("https://careers-acme.icims.com/jobs/1/pm/job", "icims", "acme", "1")
+        self.assertTrue(call.call_args.args[0].endswith("?in_iframe=1"))
+        self.assertEqual((result["provider"], result["full_text"]), ("icims", "Own the roadmap"))
+
 
 if __name__ == "__main__":
     unittest.main()

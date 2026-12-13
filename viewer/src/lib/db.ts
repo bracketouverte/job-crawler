@@ -146,10 +146,7 @@ export const updateParsedMetadataStatement = db.prepare(
        WHEN @compensation IS NOT NULL AND TRIM(@compensation) <> '' THEN @compensation
        ELSE compensation
      END,
-     parsed_jd = CASE
-       WHEN parsed_jd IS NULL AND @parsed_jd IS NOT NULL THEN @parsed_jd
-       ELSE parsed_jd
-     END
+     parsed_jd = COALESCE(@parsed_jd, parsed_jd)
    WHERE provider = @provider AND source_key = @source_key AND job_id = @job_id`,
 );
 
