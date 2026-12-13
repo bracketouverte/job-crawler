@@ -605,9 +605,9 @@ app.delete("/api/queue/:id", async (req, res) => {
 app.listen(PORT, async () => {
   await mkdir(MATCH_RUNS_DIR, { recursive: true });
   await markOrphanedRunsFailed();
-  startRetryScheduler();
   console.log(`viewer listening on http://localhost:${PORT}`);
   await startModelHealthChecks();
+  startRetryScheduler();
   if (SAVED_SEARCH_ANALYZER_ENABLED) {
     setTimeout(() => void runSavedSearchAnalyzerOnce(), 5000);
     setInterval(() => void runSavedSearchAnalyzerOnce(), SAVED_SEARCH_ANALYZER_INTERVAL_MS);

@@ -1,4 +1,5 @@
 import { readQueue, upsertQueueItem, removeQueueItem } from "./queue.js";
+import { scoringBlockedReason } from "./model-health.js";
 import { notifyDiscordForScore } from "./notifications.js";
 import type { QueueItem } from "./types.js";
 
@@ -44,11 +45,14 @@ async function tick(): Promise<void> {
   );
 
   for (const item of due) {
-    // Mark as running before we start so concurrent ticks don't double-fire
-    await upsertQueueItem({ ...item, status: "running", updated_at: new Date().toISOString() });
-
     // Discord-only retry items have a single "discord" subtask and carry the row in error field
     const isDiscordOnly = item.subtasks.length === 1 && item.subtasks[0]?.id === "discord";
+
+    // Keep the remaining attempts for when models answer again
+    if (!isDiscordOnly && scoringBlockedReason() !== null) continue;
+
+    // Mark as running before we start so concurrent ticks don't double-fire
+    await upsertQueueItem({ ...item, status: "running", updated_at: new Date().toISOString() });
 
     if (isDiscordOnly) {
       await retryDiscordItem(item);

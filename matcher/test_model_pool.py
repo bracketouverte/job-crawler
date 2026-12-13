@@ -1,20 +1,24 @@
 """Guardrail tests, no network: docker compose run --rm --entrypoint python matcher -m unittest -v test_model_pool"""
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import ensemble_runner as runner
+import job_fit_analyzer as single
 import model_pool
 
 GOOD = json.dumps({
-    "scorecard": {d: {"score": 4.0, "reason": "x"} for d in runner.SCORECARD_DIMENSIONS},
+    "scorecard": {d: {"score": 4.0, "reason": "x"} for d in model_pool.SCORECARD_DIMENSIONS},
     "verdict": "yes", "blockers": [],
 })
+CUT = {"finish_reason": "length", "message": {"content": GOOD}}  # complete-looking, yet truncated
 PROFILE = {f: "" for f in ("profile.yml", "portals.yml", "cv.md", "_profile.md")}
 
 
 class FakeApi:
-    """Stands in for requests.post: behaviour maps a model to an HTTP code or a content string."""
+    """Stands in for requests.post: behaviour maps a model to an HTTP code, a content, or a whole choice."""
 
     def __init__(self, behaviour):
         self.behaviour, self.calls = behaviour, []
@@ -28,7 +32,8 @@ class FakeApi:
             response.status_code = outcome
             response.raise_for_status.side_effect = runner.requests.HTTPError(str(outcome))
         else:
-            response.json.return_value = {"choices": [{"message": {"content": outcome}}]}
+            choice = outcome if isinstance(outcome, dict) else {"finish_reason": "stop", "message": {"content": outcome}}
+            response.json.return_value = {"choices": [choice]}
         return response
 
 
@@ -42,10 +47,10 @@ class GuardrailTest(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def analyze(self, behaviour):
+    def analyze(self, behaviour, **kwargs):
         api = FakeApi(behaviour)
         with mock.patch("ensemble_runner.requests.post", api):
-            synthesis, _ = runner.ensemble_analyze("Remote PM role", "profile", "job", profile_data=PROFILE)
+            synthesis, _ = runner.ensemble_analyze("Remote PM role", "profile", "job", profile_data=PROFILE, **kwargs)
         return synthesis["_models"], api.calls
 
     def test_retired_model_is_replaced_without_retry(self):
@@ -61,6 +66,50 @@ class GuardrailTest(unittest.TestCase):
         models, _ = self.analyze({"c": GOOD[: len(GOOD) // 2]})
         self.assertEqual(models["scorers"], ["a", "b", "d"])
 
+    def test_unusable_answers_are_not_scores(self):
+        off_scale = GOOD.replace("4.0", "8")
+        for answer in (CUT, off_scale, GOOD.replace("4.0", "true"), GOOD.replace("4.0", "NaN"), "{}", "", None):
+            with self.subTest(answer=answer):
+                models, calls = self.analyze({"c": answer})
+                self.assertEqual(models["scorers"], ["a", "b", "d"])
+
+    def test_unusual_verdict_is_accepted(self):
+        models, _ = self.analyze({"c": GOOD.replace('"yes"', '"maybe"')})
+        self.assertEqual(models["scorers"], ["a", "b", "c"])
+
+    def test_synthesis_reaches_the_end_of_the_pool(self):
+        models, _ = self.analyze({"a": 410, "b": 410, "c": 410})
+        self.assertEqual(models, {"scorers": ["d", "e"], "synthesizer": "d"})
+
+    def test_cache_is_checked_and_synthesis_matches_its_scorers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def analyze(behaviour):
+                return self.analyze(behaviour, cache_dir=tmp, job_id="j")
+            analyze({"c": 503})
+            models, calls = analyze({"c": 503})
+            self.assertEqual((models["scorers"], set(calls)), (["a", "b", "d"], {"c"}))  # all from cache
+            models, calls = analyze({})
+            self.assertEqual(models["scorers"], ["a", "b", "c"])
+            self.assertEqual(calls.count("a"), 1)  # synthesized again: it came from a, b, d
+            (Path(tmp) / "j__b.json").write_text("{}")
+            _, calls = analyze({})
+            self.assertIn("b", calls)
+
+    def test_override_never_lowers_the_number_of_opinions(self):
+        self.assertEqual(model_pool.MIN_SCORERS, 2)
+        for override in (["x"], ["x", "x"]):
+            self.assertEqual(model_pool.choose_scorers(override), ["x", "a"])
+        self.assertEqual(model_pool.choose_scorers([]), ["a", "b", "c"])
+
+    def test_single_model_falls_back_and_never_invents_a_score(self):
+        def fit(behaviour, models):
+            with mock.patch("job_fit_analyzer.requests.post", FakeApi(behaviour)):
+                return single.calculate_fit("Remote PM role", "system", "key", models)
+        self.assertEqual(fit({"a": 410, "b": None, "c": CUT}, ["a", "b", "c", "d"])["models"]["scorers"], ["d"])
+        failed = fit({"a": None}, ["a"])
+        self.assertTrue(failed["erreur"])
+        self.assertEqual(failed["score"], 0)
+
     def test_too_few_scorers_fails_instead_of_scoring(self):
         with self.assertRaisesRegex(RuntimeError, "^Not enough scorers"):
             self.analyze({"b": 410, "c": 410, "d": 410, "e": 410})
@@ -68,8 +117,9 @@ class GuardrailTest(unittest.TestCase):
     def test_transient_error_is_retried_and_is_not_death(self):
         _, calls = self.analyze({"b": 503})
         self.assertEqual(calls.count("b"), 3)
-        with mock.patch("model_pool.requests.post", FakeApi({"b": 503, "c": 410})):
+        with mock.patch("model_pool.requests.post", FakeApi({"a": '{"ok": true}', "b": 503, "c": 410, "d": None})):
             self.assertEqual(model_pool.probe("a", "u", {})["state"], "ok")
+            self.assertEqual(model_pool.probe("d", "u", {})["state"], "down")
             self.assertEqual(model_pool.probe("b", "u", {})["state"], "down")
             self.assertEqual(model_pool.probe("c", "u", {})["state"], "dead")
 

@@ -18,7 +18,7 @@ import { db, updateParsedMetadataStatement, sanitizeJob, isRealCompensation } fr
 import { companyName } from "./company.js";
 import { persistRunResults } from "./analysis.js";
 import { notifyDiscordForScore } from "./notifications.js";
-import { requestModelCheck } from "./model-health.js";
+import { recordRunOutcome } from "./model-health.js";
 import { readQueue, upsertQueueItem } from "./queue.js";
 
 export function matchRunDir(runId: string): string {
@@ -378,7 +378,7 @@ export async function executeMatchRunFromInput(runId: string, mode?: string): Pr
     return {
       ...base,
       status: "running" as QueueTaskStatus,
-      subtasks: base.subtasks.map((s) => ({ ...s, status: "todo" as QueueTaskStatus, error: undefined, started_at: undefined, finished_at: undefined })),
+      subtasks: buildSubtasks(effectiveMode),
       updated_at: now,
     };
   });
@@ -404,10 +404,9 @@ export async function executeMatchRunFromInput(runId: string, mode?: string): Pr
     }
   };
 
-  const markAllDone = (scoreByJobKey?: Map<string, number>): void => {
+  const markAllDone = (scoreByJobKey: Map<string, number>, errorByJobKey: Map<string, string>): void => {
     for (let i = 0; i < queueItems.length; i++) {
-      const score = scoreByJobKey?.get(queueItems[i].job_key);
-      queueItems[i] = { ...queueItems[i], status: "done", ...(score !== undefined ? { score } : {}), subtasks: queueItems[i].subtasks.map((s) => s.id === "discord" ? { ...s, status: "done" as QueueTaskStatus, finished_at: new Date().toISOString() } : s), updated_at: new Date().toISOString() };
+      queueItems[i] = finishedItem(queueItems[i], scoreByJobKey, errorByJobKey);
       upsertQueueItem(queueItems[i]).catch(() => {});
     }
   };
@@ -440,10 +439,11 @@ export async function executeMatchRunFromInput(runId: string, mode?: string): Pr
     const results = await readJsonl(matchRunResultsPath(runId)) as Array<Record<string, unknown>>;
     const matchedCount = results.filter((row) => row.status === "ok").length;
     const failedCount = results.filter((row) => row.status === "error").length;
+    const errorByJobKey = rowErrors(results);
     if (results.length > 0 && matchedCount === 0 && failedCount === results.length) {
-      const firstError = results[0]?.error as string | undefined;
-      throw new Error(firstError ?? "All jobs failed in Python pipeline");
+      throw new Error([...errorByJobKey.values()][0]);
     }
+    recordRunOutcome(matchedCount > 0, errorByJobKey.values());
 
     const scoreByJobKey = new Map<string, number>();
     for (const row of results) {
@@ -456,13 +456,13 @@ export async function executeMatchRunFromInput(runId: string, mode?: string): Pr
 
     markDiscordRunning();
     await persistRunResults(runId, results, notifyDiscordForScore);
-    markAllDone(scoreByJobKey);
+    markAllDone(scoreByJobKey, errorByJobKey);
 
     await writeManifest({ ...manifest, status: "completed", finished_at: new Date().toISOString(),
       matched_count: matchedCount, failed_count: results.length - matchedCount });
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    if (errMsg.startsWith("Not enough scorers")) requestModelCheck();
+    recordRunOutcome(false, [errMsg]);
     console.error(`executeMatchRunFromInput ${runId} error:`, err);
     const nextAttempt = (queueItems[0]?.attempt ?? 0) + 1;
     const isPermanent = nextAttempt >= (queueItems[0]?.max_attempts ?? 3);
@@ -572,19 +572,17 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
     ));
   };
 
-  const markAllFinished = async (status: QueueTaskStatus, errMsg?: string, scoreByJobKey?: Map<string, number>): Promise<void> => {
+  const markAllFailed = async (errMsg: string): Promise<void> => {
     const nextAttempt = (queueItems[0]?.attempt ?? 1) + 1;
     const isPermanent = nextAttempt >= (queueItems[0]?.max_attempts ?? 3);
     await Promise.all(queueItems.map((qi) => {
-      const score = status === "done" ? scoreByJobKey?.get(qi.job_key) : undefined;
       return upsertQueueItem({
         ...qi,
         attempt: nextAttempt,
-        status: status === "done" ? "done" : (isPermanent ? "permanent_error" : "retrying"),
-        next_retry_at: status !== "done" && !isPermanent ? new Date(Date.now() + 30 * 2 ** nextAttempt * 1000).toISOString() : undefined,
+        status: isPermanent ? "permanent_error" : "retrying",
+        next_retry_at: !isPermanent ? new Date(Date.now() + 30 * 2 ** nextAttempt * 1000).toISOString() : undefined,
         error: errMsg,
-        ...(score !== undefined ? { score } : {}),
-        subtasks: status === "done" ? qi.subtasks : qi.subtasks.map((s) => s.status === "todo" || s.status === "running" ? { ...s, status: "error" as QueueTaskStatus } : s),
+        subtasks: qi.subtasks.map((s) => s.status === "todo" || s.status === "running" ? { ...s, status: "error" as QueueTaskStatus } : s),
         updated_at: new Date().toISOString(),
       });
     }));
@@ -656,10 +654,11 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
     const results = await readJsonl(matchRunResultsPath(runId)) as Array<Record<string, unknown>>;
     const matchedCount = results.filter((row) => row.status === "ok").length;
     const failedCount = results.length - matchedCount;
+    const errorByJobKey = rowErrors(results);
     if (results.length > 0 && matchedCount === 0 && failedCount === results.length) {
-      const firstError = results[0]?.error as string | undefined;
-      throw new Error(firstError ?? "All jobs failed in Python pipeline");
+      throw new Error([...errorByJobKey.values()][0]);
     }
+    recordRunOutcome(matchedCount > 0, errorByJobKey.values());
 
     const scoreByJobKey = new Map<string, number>();
     for (const row of results) {
@@ -672,7 +671,7 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
 
     await markAllDone("discord", { status: "running", started_at: new Date().toISOString() });
     await persistRunResults(runId, results, notifyDiscordForScore);
-    await markAllFinished("done", undefined, scoreByJobKey);
+    await Promise.all(queueItems.map((qi) => upsertQueueItem(finishedItem(qi, scoreByJobKey, errorByJobKey))));
 
     await writeManifest({
       ...preparedManifest,
@@ -686,8 +685,8 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
     });
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
-    if (errMsg.startsWith("Not enough scorers")) requestModelCheck();
-    await markAllFinished("error", errMsg);
+    recordRunOutcome(false, [errMsg]);
+    await markAllFailed(errMsg);
     await writeManifest({
       ...manifest,
       status: "failed",
@@ -741,6 +740,39 @@ function buildSubtasks(mode: string): QueueSubtask[] {
   ];
 }
 
+/** Error of each row the matcher could not score, by job key. */
+function rowErrors(results: Array<Record<string, unknown>>): Map<string, string> {
+  const errors = new Map<string, string>();
+  for (const row of results) {
+    if (row.status === "ok") continue;
+    const error = row.error ?? (row.analysis as Record<string, unknown> | undefined)?.erreur ?? "Job failed in Python pipeline";
+    errors.set(`${row.provider}|${row.source_key}|${row.job_id}`, String(error));
+  }
+  return errors;
+}
+
+/**
+ * Queue item once its run is over. A job that failed while others of the same run succeeded
+ * is not retried automatically: a retry would score the whole run again.
+ */
+function finishedItem(item: QueueItem, scores: Map<string, number>, errors: Map<string, string>): QueueItem {
+  const finished_at = new Date().toISOString();
+  const score = scores.get(item.job_key);
+  const error = errors.get(item.job_key);
+  return {
+    ...item,
+    status: error === undefined ? "done" : "permanent_error",
+    error,
+    ...(score !== undefined ? { score } : {}),
+    subtasks: item.subtasks.map((s) =>
+      error !== undefined
+        ? (s.status === "todo" || s.status === "running" ? { ...s, status: "error" as QueueTaskStatus, finished_at } : s)
+        : (s.id === "discord" ? { ...s, status: "done" as QueueTaskStatus, finished_at } : s),
+    ),
+    updated_at: finished_at,
+  };
+}
+
 // jobLabel matches the Python log format: "Company | Title"
 function makeLogLineHandler(
   item: QueueItem,
@@ -758,6 +790,17 @@ function makeLogLineHandler(
       : current.subtasks;
     current = { ...current, ...patch, subtasks, updated_at: new Date().toISOString() };
     onUpdate(current);
+  };
+
+  // A fallback model has no subtask until it answers
+  const scorerFinished = (model: string, status: QueueTaskStatus): void => {
+    const id = `scorer:${model}`;
+    if (!current.subtasks.some((s) => s.id === id)) {
+      const at = current.subtasks.findIndex((s) => s.id === "synthesis");
+      const added: QueueSubtask = { id, label: `${model} (scorer)`, status };
+      current = { ...current, subtasks: [...current.subtasks.slice(0, at), added, ...current.subtasks.slice(at)] };
+    }
+    update({}, id, { status, finished_at: new Date().toISOString() });
   };
 
   return (line: string): void => {
@@ -785,18 +828,19 @@ function makeLogLineHandler(
     // scorer done
     const scorerDone = line.match(/\|\s*scorer\s+([\w\-./]+)\s*\|\s*avg=/i);
     if (scorerDone) {
-      update({}, `scorer:${scorerDone[1]}`, { status: "done", finished_at: new Date().toISOString() });
+      scorerFinished(scorerDone[1]!, "done");
       return;
     }
     // scorer error
     const scorerErr = line.match(/\|\s*scorer\s+([\w\-./]+)\s*\|\s*error[:\s]/i);
     if (scorerErr) {
-      update({}, `scorer:${scorerErr[1]}`, { status: "error", finished_at: new Date().toISOString() });
+      scorerFinished(scorerErr[1]!, "error");
       return;
     }
     // synthesizing
-    if (/\|\s*synthesizing/i.test(line)) {
-      update({}, "synthesis", { status: "running", started_at: new Date().toISOString() });
+    const synthesizing = line.match(/\|\s*synthesizing with ([\w\-./]+)/i);
+    if (synthesizing) {
+      update({}, "synthesis", { label: `${synthesizing[1]} (synthesis)`, status: "running", started_at: new Date().toISOString() });
       return;
     }
     // synthesis done

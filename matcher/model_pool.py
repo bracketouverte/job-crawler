@@ -10,6 +10,7 @@ only reliable check is a real request: `python model_pool.py` prints it as JSON.
 import concurrent.futures
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -23,19 +24,35 @@ def _csv_env(name):
 
 
 POOL = CONFIG["pool"]
-SCORERS = _csv_env("NVIDIA_ENSEMBLE_SCORERS") or POOL[: CONFIG["scorers"]]
-SYNTHESIZER = os.environ.get("NVIDIA_ENSEMBLE_SYNTHESIZER", "").strip() or POOL[0]
 # Below this many independent opinions, an "ensemble" score is not comparable to the others.
-MIN_SCORERS = min(CONFIG["min_scorers"], len(SCORERS))
+MIN_SCORERS = CONFIG["min_scorers"]
+SCORECARD_DIMENSIONS = (
+    "core_skills", "relevant_experience", "target_alignment",
+    "seniority_fit", "workplace_fit", "requirements_coverage",
+)
 
 
 class ModelUnavailable(RuntimeError):
     """The model is gone or not served for this account: retrying cannot help."""
 
 
+class InvalidAnswer(ValueError):
+    """The model answered, but not with something usable: use another one."""
+
+
 def with_fallbacks(preferred):
-    """Preferred models first, then the rest of the pool in order."""
-    return preferred + [m for m in POOL if m not in preferred]
+    """Preferred models first, then the rest of the pool in order. Each model once."""
+    return list(dict.fromkeys([*preferred, *POOL]))
+
+
+def choose_scorers(override):
+    """The override or the head of the pool, completed from the pool up to MIN_SCORERS."""
+    chosen = list(dict.fromkeys(override or POOL[: CONFIG["scorers"]]))
+    return with_fallbacks(chosen)[: max(len(chosen), MIN_SCORERS)]
+
+
+SCORERS = choose_scorers(_csv_env("NVIDIA_ENSEMBLE_SCORERS"))
+SYNTHESIZER = os.environ.get("NVIDIA_ENSEMBLE_SYNTHESIZER", "").strip() or POOL[0]
 
 
 def check_response(response, model):
@@ -46,18 +63,49 @@ def check_response(response, model):
     response.raise_for_status()
 
 
+def read_content(response, model):
+    """The final answer of a chat completion, or an exception: never a partial or empty one."""
+    check_response(response, model)
+    choice = response.json()["choices"][0]
+    if choice.get("finish_reason") == "length":
+        raise InvalidAnswer(f"{model} answer truncated")
+    content = choice["message"].get("content") or ""
+    if not content.strip():
+        raise InvalidAnswer(f"{model} answer empty")
+    return content
+
+
+def check_analysis(parsed):
+    """Return the analysis if it holds a real score, so that no default can stand in for one."""
+    scorecard = parsed.get("scorecard") if isinstance(parsed, dict) else None
+    if not isinstance(scorecard, dict):
+        raise InvalidAnswer("invalid analysis: no scorecard")
+    for name in SCORECARD_DIMENSIONS:
+        dimension = scorecard.get(name)
+        score = dimension.get("score") if isinstance(dimension, dict) else None
+        if isinstance(score, bool) or not isinstance(score, (int, float)) or not 1 <= score <= 5:
+            raise InvalidAnswer(f"invalid analysis: {name} score is {score!r}")
+    # Wording varies between models ("maybe"...): only its presence is checked.
+    if not isinstance(parsed.get("verdict"), str) or not parsed["verdict"].strip():
+        raise InvalidAnswer("invalid analysis: no verdict")
+    if not isinstance(parsed.get("blockers"), list):
+        raise InvalidAnswer("invalid analysis: no blockers list")
+    return parsed
+
+
 def probe(model, url, headers):
-    """One tiny request. state: ok | dead (retired) | down (transient: overload, timeout, 5xx...)."""
+    """One tiny request. state: ok | dead (retired) | down (overload, timeout, unusable answer...)."""
     started = time.time()
     payload = {
         "model": model,
-        "max_tokens": 1000,
+        "max_tokens": 4000,  # reasoning models think before answering
         "messages": [{"role": "user", "content": 'Return only this JSON: {"ok": true}'}],
     }
     try:
         response = requests.post(url, headers=headers, json=payload, timeout=90)
-        check_response(response, model)
-        response.json()["choices"][0]["message"]
+        content = read_content(response, model)
+        if not re.search(r'"ok"\s*:\s*true', content):
+            raise InvalidAnswer(f"unexpected answer: {content[:80]}")
         state, error = "ok", None
     except ModelUnavailable as e:
         state, error = "dead", str(e)
@@ -70,7 +118,8 @@ def main():
     from ensemble_runner import API_KEY, CHAT_COMPLETIONS_URL
 
     headers = {"Authorization": f"Bearer {API_KEY}"}
-    models = with_fallbacks(list(dict.fromkeys([*SCORERS, SYNTHESIZER])))
+    scoring = with_fallbacks(SCORERS)
+    models = list(dict.fromkeys([*scoring, SYNTHESIZER]))
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
         states = dict(zip(models, executor.map(lambda m: probe(m, CHAT_COMPLETIONS_URL, headers), models)))
     try:
@@ -80,7 +129,9 @@ def main():
         catalogue = sorted({m["id"] for m in response.json()["data"]})
     except Exception:
         catalogue = None  # informative only: never block scoring on it
-    print(json.dumps({"models": states, "min_scorers": MIN_SCORERS, "catalogue": catalogue}))
+    # A synthesizer outside the pool never scores: it does not count.
+    usable = sum(states[m]["state"] == "ok" for m in scoring)
+    print(json.dumps({"models": states, "usable": usable, "min_scorers": MIN_SCORERS, "catalogue": catalogue}))
 
 
 if __name__ == "__main__":

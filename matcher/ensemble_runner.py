@@ -4,7 +4,7 @@ Ensemble fit analyzer: runs 3 scorer models in parallel per JD, then synthesizes
 with DeepSeek. Accepts the same --jobs-jsonl / --results-jsonl interface as
 job_fit_analyzer.py so server.ts can call it as a drop-in replacement.
 """
-import os, sys, json, time, re, argparse, concurrent.futures
+import os, sys, json, time, re, argparse, concurrent.futures, hashlib
 from pathlib import Path
 import requests
 
@@ -16,7 +16,9 @@ try:
         format_match_context,
     )
     from job_post_parser import to_jsonld
-    from model_pool import MIN_SCORERS, SCORERS, SYNTHESIZER, ModelUnavailable, check_response, with_fallbacks
+    from model_pool import (
+        MIN_SCORERS, SCORERS, SYNTHESIZER, InvalidAnswer, ModelUnavailable, check_analysis, read_content, with_fallbacks,
+    )
 except ImportError:  # pragma: no cover - package import path
     from .matching_intelligence import (
         build_match_context,
@@ -25,7 +27,9 @@ except ImportError:  # pragma: no cover - package import path
         format_match_context,
     )
     from .job_post_parser import to_jsonld
-    from .model_pool import MIN_SCORERS, SCORERS, SYNTHESIZER, ModelUnavailable, check_response, with_fallbacks
+    from .model_pool import (
+        MIN_SCORERS, SCORERS, SYNTHESIZER, InvalidAnswer, ModelUnavailable, check_analysis, read_content, with_fallbacks,
+    )
 
 BASE_DIR = Path(__file__).parent
 DEFAULT_PROFILE_DIR = "career-ops"
@@ -159,7 +163,8 @@ Scores 1.0-5.0."""
 
 
 def log(msg):
-    print(msg, file=sys.stderr, flush=True)
+    # One write per line: the viewer parses them, and scorers log from parallel threads
+    print(f"{msg}\n", end="", file=sys.stderr, flush=True)
 
 
 def load_profile(profile_dir):
@@ -193,23 +198,9 @@ def strip_json(content):
         raise ValueError(f"json_repair could not recover a dict from response")
 
 
-SCORECARD_DIMENSIONS = (
-    "core_skills", "relevant_experience", "target_alignment",
-    "seniority_fit", "workplace_fit", "requirements_coverage",
-)
-
-
 def parse_analysis(raw):
-    """strip_json() plus a completeness check: it happily repairs a truncated answer."""
-    parsed = strip_json(raw)
-    scorecard = parsed.get("scorecard") or {}
-    missing = [
-        d for d in SCORECARD_DIMENSIONS
-        if not isinstance(scorecard.get(d), dict) or not isinstance(scorecard[d].get("score"), (int, float))
-    ]
-    if missing or not parsed.get("verdict"):
-        raise ValueError(f"incomplete analysis, missing: {', '.join(missing) or 'verdict'}")
-    return parsed
+    """strip_json() plus a validity check: it happily repairs a partial answer."""
+    return check_analysis(strip_json(raw))
 
 
 # Reasoning models spend 4-8k tokens thinking before the JSON; a lower limit truncates them.
@@ -230,13 +221,8 @@ def call_model(model, system, user_content, max_tokens=MAX_OUTPUT_TOKENS, temper
     for attempt in range(1, retries + 1):
         try:
             r = requests.post(CHAT_COMPLETIONS_URL, headers=headers, json=payload, timeout=180)
-            check_response(r, model)
-            msg = r.json()["choices"][0]["message"]
-            content = msg.get("content") or msg.get("reasoning_content", "") or ""
-            if not content.strip():
-                raise ValueError("empty response content from model")
-            return content
-        except (ModelUnavailable, requests.exceptions.Timeout):
+            return read_content(r, model)
+        except (ModelUnavailable, InvalidAnswer, requests.exceptions.Timeout):
             raise  # retrying costs minutes for nothing: let the caller use another model
         except Exception as e:
             if attempt == retries:
@@ -425,7 +411,7 @@ def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_
             cp = _scorer_cache_path(cache_dir, job_id, model)
             if cp.exists():
                 try:
-                    cached = json.loads(cp.read_text(encoding="utf-8"))
+                    cached = check_analysis(json.loads(cp.read_text(encoding="utf-8")))
                     sc = cached.get("scorecard", {})
                     avg = round(sum(v.get("score", 0) for v in sc.values()) / max(len(sc), 1), 2)
                     dim_str = " ".join(f"{k[:4]}={v.get('score')}" for k, v in sc.items())
@@ -434,7 +420,7 @@ def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_
                     log(f"[ensemble] {job_label} | scorer {model.split('/')[-1]} | avg={avg} verdict={verdict} blockers={blockers} | {dim_str} (cached)")
                     return model, cached
                 except Exception:
-                    pass  # corrupt cache — re-run
+                    pass  # corrupt or invalid cache — re-run
         raw = call_model(model, system_with_profile, user_msg)
         parsed = parse_analysis(raw)
         if cache_dir and job_id:
@@ -449,7 +435,7 @@ def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_
         return model, parsed
 
     # Each scorer that fails is replaced by the next model of the pool
-    scorer_results = []
+    scorer_results, failed = [], set()
     candidates = with_fallbacks(SCORERS)
     while candidates and len(scorer_results) < len(SCORERS):
         missing = len(SCORERS) - len(scorer_results)
@@ -462,18 +448,23 @@ def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_
                     _, parsed = f.result()
                     scorer_results.append({"model": model, "result": parsed})
                 except Exception as e:
+                    failed.add(model)
                     log(f"[ensemble] {job_label} | scorer {model.split('/')[-1]} | error: {e}")
 
     if len(scorer_results) < MIN_SCORERS:
         raise RuntimeError(f"Not enough scorers: {len(scorer_results)} answered, {MIN_SCORERS} required")
 
-    # Phase 2: synthesis — also cacheable
+    # Phase 2: synthesis — also cacheable, as long as it comes from these very analyses
+    scorer_results.sort(key=lambda r: r["model"])
+    inputs = hashlib.sha256(json.dumps(scorer_results, sort_keys=True).encode()).hexdigest()
     synth_cache_path = (_scorer_cache_path(cache_dir, job_id, "synthesis") if cache_dir and job_id else None)
     synthesis = None
     if synth_cache_path and synth_cache_path.exists():
         try:
-            synthesis = json.loads(synth_cache_path.read_text(encoding="utf-8"))
-            log(f"[ensemble] {job_label} | synthesis (cached)")
+            cached = check_analysis(json.loads(synth_cache_path.read_text(encoding="utf-8")))
+            if cached.get("_inputs") == inputs:
+                synthesis = cached
+                log(f"[ensemble] {job_label} | synthesis (cached)")
         except Exception:
             synthesis = None
 
@@ -490,14 +481,15 @@ def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_
         )
         synth_system = SYNTHESIS_SYSTEM + "\n\nCandidate profile:\n" + profile_text
 
-        synth_candidates = with_fallbacks([SYNTHESIZER])[:3]
+        # Models that just failed to score come last
+        synth_candidates = sorted(with_fallbacks([SYNTHESIZER]), key=lambda m: m in failed)
         for synth_model in synth_candidates:
             log(f"[ensemble] {job_label} | synthesizing with {synth_model.split('/')[-1]}…")
             synth_raw = ""
             try:
                 synth_raw = call_model(synth_model, synth_system, synth_user, temperature=0.1)
                 synthesis = parse_analysis(synth_raw)
-                synthesis["_synthesizer"] = synth_model
+                synthesis.update(_synthesizer=synth_model, _inputs=inputs)
                 if synth_cache_path:
                     synth_cache_path.write_text(json.dumps(synthesis, ensure_ascii=False), encoding="utf-8")
                 break
@@ -511,7 +503,7 @@ def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_
         log(f"[ensemble] {job_label} | synthesis done")
 
     synthesis["_models"] = {
-        "scorers": sorted(r["model"] for r in scorer_results),
+        "scorers": [r["model"] for r in scorer_results],
         "synthesizer": synthesis.pop("_synthesizer", None),
     }
     return synthesis, match_context

@@ -23,7 +23,7 @@ try:
         format_match_context,
     )
     from job_post_parser import to_jsonld
-    from model_pool import POOL, ModelUnavailable, check_response
+    from model_pool import POOL, InvalidAnswer, ModelUnavailable, check_analysis, read_content, with_fallbacks
 except ImportError:  # pragma: no cover - package import path
     from .matching_intelligence import (
         build_match_context,
@@ -32,7 +32,7 @@ except ImportError:  # pragma: no cover - package import path
         format_match_context,
     )
     from .job_post_parser import to_jsonld
-    from .model_pool import POOL, ModelUnavailable, check_response
+    from .model_pool import POOL, InvalidAnswer, ModelUnavailable, check_analysis, read_content, with_fallbacks
 
 # ============ CONFIGURATION ============
 DEFAULT_NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
@@ -882,7 +882,17 @@ def apply_match_guardrails(analysis, match_context):
     return analysis
 
 
-def calculate_fit(jd_text, system_prompt, api_key, model, job_label=None, profile_text="", pipeline_tag="maverick"):
+def calculate_fit(jd_text, system_prompt, api_key, models, job_label=None, profile_text="", pipeline_tag="maverick"):
+    """Scores with the first of `models` that gives a valid answer."""
+    for model in models:
+        analysis = _fit_with_model(jd_text, system_prompt, api_key, model, job_label, profile_text, pipeline_tag)
+        if not analysis.get("erreur"):
+            analysis["models"] = {"scorers": [model], "synthesizer": None}
+            break
+    return analysis
+
+
+def _fit_with_model(jd_text, system_prompt, api_key, model, job_label, profile_text, pipeline_tag):
     """Calls the NVIDIA NIM API to compute job fit."""
     match_context = build_match_context(jd_text, profile_text)
     match_context["_jd_text"] = jd_text
@@ -916,11 +926,11 @@ def calculate_fit(jd_text, system_prompt, api_key, model, job_label=None, profil
             if job_label:
                 log_progress(f"[match] {job_label} | calling NVIDIA NIM | attempt {attempt}/{MAX_RETRIES}")
             response = requests.post(NVIDIA_CHAT_COMPLETIONS_URL, headers=headers, json=payload, timeout=180)
-            check_response(response, model)
+            content = read_content(response, model)
 
             result = response.json()
-            content = result["choices"][0]["message"]["content"]
-            parsed = extract_json_payload(content)
+            # Before normalization, which fills every missing score with a neutral one
+            parsed = check_analysis(extract_json_payload(content))
             parsed["_pipeline_tag"] = pipeline_tag
             normalized = apply_match_guardrails(normalize_analysis_result(parsed), match_context)
             if job_label:
@@ -934,7 +944,7 @@ def calculate_fit(jd_text, system_prompt, api_key, model, job_label=None, profil
                 )
             return normalized
 
-        except ModelUnavailable as e:
+        except (ModelUnavailable, InvalidAnswer, requests.exceptions.Timeout) as e:
             last_error = str(e)
             break
         except json.JSONDecodeError:
@@ -951,7 +961,7 @@ def calculate_fit(jd_text, system_prompt, api_key, model, job_label=None, profil
             time.sleep(wait)
 
     if job_label:
-        log_progress(f"[match] {job_label} | failed after {attempt} attempt(s): {last_error}")
+        log_progress(f"[match] {job_label} | {model} failed after {attempt} attempt(s): {last_error}")
     return {
         "score": 0,
         "scorecard": normalize_scorecard({}),
@@ -1115,13 +1125,13 @@ def synthesize_jd_text(record):
     return "\n\n".join(section for section in sections if section.strip())
 
 
-def process_batch(input_file, output_file, system_prompt, api_key, model, dry_run=False, profile_text="", pipeline_tag="maverick", profile_data=None):
+def process_batch(input_file, output_file, system_prompt, api_key, models, dry_run=False, profile_text="", pipeline_tag="maverick", profile_data=None):
     """Processes a JSONL file of structured job postings and writes a JSONL of results."""
     total = 0
     succeeded = 0
     failed = 0
 
-    log_progress(f"[batch] start | input={input_file} output={output_file} dry_run={str(dry_run).lower()} model={model}")
+    log_progress(f"[batch] start | input={input_file} output={output_file} dry_run={str(dry_run).lower()} model={models[0]}")
 
     with open(input_file, "r", encoding="utf-8") as src, open(output_file, "w", encoding="utf-8") as dst:
         for line_number, raw_line in enumerate(src, start=1):
@@ -1168,7 +1178,7 @@ def process_batch(input_file, output_file, system_prompt, api_key, model, dry_ru
                 }), match_context)
                 log_progress(f"[batch] {job_label} | dry-run | score={analysis.get('score', 0)}")
             else:
-                analysis = calculate_fit(jd_text, system_prompt, api_key, model, job_label=job_label, profile_text=profile_text, pipeline_tag=pipeline_tag)
+                analysis = calculate_fit(jd_text, system_prompt, api_key, models, job_label=job_label, profile_text=profile_text, pipeline_tag=pipeline_tag)
 
             status = "ok" if not analysis.get("erreur") else "error"
             if status == "ok":
@@ -1222,11 +1232,12 @@ def main():
     parser.add_argument("--jobs-jsonl", help="JSONL file of structured job postings to analyze in batch")
     parser.add_argument("--results-jsonl", help="JSONL output file for batch results")
     parser.add_argument("-p", "--profile-dir", default=DEFAULT_PROFILE_DIR, help=f"Directory containing profile files (default: {DEFAULT_PROFILE_DIR})")
-    parser.add_argument("--model", default=os.environ.get("NVIDIA_MODEL") or DEFAULT_MODEL, help=f"Modele NVIDIA NIM (defaut: {DEFAULT_MODEL})")
+    parser.add_argument("--model", help=f"Use only this NVIDIA NIM model (default: NVIDIA_MODEL or {DEFAULT_MODEL}, then the rest of the pool)")
     parser.add_argument("--dry-run", action="store_true", help="Simulate without API call")
     parser.add_argument("--pipeline", default="maverick", help="Pipeline tag written to output (default: maverick)")
 
     args = parser.parse_args()
+    models = [args.model] if args.model else with_fallbacks([os.environ.get("NVIDIA_MODEL", "").strip() or DEFAULT_MODEL])
 
     if args.jobs_jsonl and args.jd:
         print("❌ Utilise soit --jd soit --jobs-jsonl, pas les deux")
@@ -1249,8 +1260,8 @@ def main():
 
     if args.jobs_jsonl:
         print(f"📚 Batch analysis: {args.jobs_jsonl}")
-        print(f"🧠 NVIDIA model: {args.model}")
-        summary = process_batch(args.jobs_jsonl, args.results_jsonl, system_prompt, api_key, args.model, dry_run=args.dry_run, profile_text=profile_text, pipeline_tag=args.pipeline, profile_data=profile_data)
+        print(f"🧠 NVIDIA model: {models[0]}")
+        summary = process_batch(args.jobs_jsonl, args.results_jsonl, system_prompt, api_key, models, dry_run=args.dry_run, profile_text=profile_text, pipeline_tag=args.pipeline, profile_data=profile_data)
         print(json.dumps(summary, ensure_ascii=False))
         return
 
@@ -1265,7 +1276,7 @@ def main():
         sys.exit(1)
 
     print(f"📏 Job posting: {len(jd_text)} characters")
-    print(f"🧠 NVIDIA model: {args.model}")
+    print(f"🧠 NVIDIA model: {models[0]}")
 
     if args.dry_run:
         print("\n🔍 DRY RUN mode - no API call")
@@ -1281,7 +1292,7 @@ def main():
         })
     else:
         print("\n🤖 Calling NVIDIA NIM API...")
-        result = calculate_fit(jd_text, system_prompt, api_key, args.model, profile_text=profile_text)
+        result = calculate_fit(jd_text, system_prompt, api_key, models, profile_text=profile_text)
 
     display_result(result)
     save_result(jd_text, result, args.output)

@@ -6,16 +6,16 @@ import { promisify } from "node:util";
 import { DISCORD_WEBHOOK_URL, MATCHER_DIR, MODEL_HEALTH_PATH, PYTHON_BIN } from "./config.js";
 
 type ModelState = { state: "ok" | "dead" | "down"; error: string | null; seconds: number };
-type ModelReport = { models: Record<string, ModelState>; min_scorers: number; catalogue: string[] | null };
-type ModelHealth = ModelReport & { checked_at: string; blocked_reason: string | null };
+type ModelReport = { models: Record<string, ModelState>; usable: number; min_scorers: number; catalogue: string[] | null };
+type ModelHealth = ModelReport & { checked_at: string; blocked_reason: string | null; pending_alerts: string[] };
 
 const CHECK_EVERY_MS = 24 * 3600_000;
 const RECHECK_WHEN_BLOCKED_MS = 3600_000;
 const TICK_MS = 5 * 60_000;
+const ALERT_AFTER_FAILED_RUNS = 3;
 
 const execFileAsync = promisify(execFile);
 let running = false;
-let recheckRequested = false;
 
 let health: ModelHealth | null = (() => {
   try {
@@ -24,6 +24,10 @@ let health: ModelHealth | null = (() => {
     return null;
   }
 })();
+const pendingAlerts: string[] = health?.pending_alerts ?? [];
+let failedRuns = 0;
+// Restarting is how one tries again after a fix: do not wait for the next hourly check
+let recheckRequested = health !== null && health.blocked_reason !== null;
 
 export function modelHealth(): ModelHealth | null {
   return health;
@@ -31,12 +35,23 @@ export function modelHealth(): ModelHealth | null {
 
 /** Why automatic scoring must not start, or null when it can. */
 export function scoringBlockedReason(): string | null {
-  return health?.blocked_reason ?? null;
+  return health === null ? "models not checked yet" : health.blocked_reason;
 }
 
-/** Ask for a check at the next tick, e.g. after a run failed for lack of scorers. */
-export function requestModelCheck(): void {
-  recheckRequested = true;
+/**
+ * Feed back what real runs say: `scored` when at least one job got a score, plus the errors.
+ * A lack of models triggers a check at the next tick; repeated failures are reported even
+ * when every model passes its check.
+ */
+export function recordRunOutcome(scored: boolean, errors: Iterable<string>): void {
+  const all = [...errors];
+  if (all.some((e) => /^(Not enough scorers|Synthesis failed)/.test(e))) recheckRequested = true;
+  if (scored) {
+    if (failedRuns >= ALERT_AFTER_FAILED_RUNS) pendingAlerts.push("✅ Analyses work again");
+    failedRuns = 0;
+  } else if (all.length > 0 && ++failedRuns === ALERT_AFTER_FAILED_RUNS) {
+    pendingAlerts.push(`🛑 ${failedRuns} analyses in a row failed: ${all[0]!.slice(0, 300)}`);
+  }
 }
 
 /** What changed since the previous check, as messages for the user. */
@@ -63,43 +78,71 @@ export function healthAlerts(previous: ModelHealth | null, current: ModelHealth)
   return alerts;
 }
 
-async function checkModels(): Promise<void> {
-  const { stdout } = await execFileAsync(PYTHON_BIN, [join(MATCHER_DIR, "model_pool.py")], { timeout: 10 * 60_000 });
-  const report = JSON.parse(stdout) as ModelReport;
-  const usable = Object.values(report.models).filter((m) => m.state === "ok").length;
-  const previous = health;
-  health = {
-    ...report,
-    catalogue: report.catalogue ?? previous?.catalogue ?? null,
-    checked_at: new Date().toISOString(),
-    blocked_reason: usable < report.min_scorers
-      ? `${usable} model(s) answering, ${report.min_scorers} required`
-      : null,
-  };
+async function save(): Promise<void> {
+  if (health === null) return;
+  health.pending_alerts = pendingAlerts;
   await writeFile(MODEL_HEALTH_PATH, `${JSON.stringify(health, null, 2)}\n`, "utf8");
+}
 
+async function checkModels(): Promise<void> {
+  const previous = health;
+  const checked_at = new Date().toISOString();
+  try {
+    const { stdout } = await execFileAsync(PYTHON_BIN, [join(MATCHER_DIR, "model_pool.py")], { timeout: 10 * 60_000 });
+    const report = JSON.parse(stdout) as ModelReport;
+    health = {
+      ...report,
+      catalogue: report.catalogue ?? previous?.catalogue ?? null,
+      checked_at,
+      blocked_reason: report.usable < report.min_scorers
+        ? `${report.usable} model(s) answering, ${report.min_scorers} required`
+        : null,
+      pending_alerts: pendingAlerts,
+    };
+  } catch (error) {
+    // Not knowing is not "ok": pause, and try again at the next tick.
+    console.error("[model-health] check failed:", error);
+    recheckRequested = true;
+    health = {
+      ...(previous ?? { models: {}, usable: 0, min_scorers: 0, catalogue: null }),
+      checked_at,
+      blocked_reason: `the model check itself failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300),
+      pending_alerts: pendingAlerts,
+    };
+  }
   const alerts = healthAlerts(previous, health);
-  console.log(`[model-health] ${usable}/${Object.keys(report.models).length} models ok${alerts.length ? ` | ${alerts.join(" | ")}` : ""}`);
-  if (alerts.length > 0 && DISCORD_WEBHOOK_URL) {
+  console.log(`[model-health] ${health.blocked_reason ?? `${health.usable} scoring models ok`}${alerts.length ? ` | ${alerts.join(" | ")}` : ""}`);
+  pendingAlerts.push(...alerts);
+  await save();
+}
+
+/** Alerts stay queued, across restarts too, until Discord accepts them. */
+async function sendAlerts(): Promise<void> {
+  if (!DISCORD_WEBHOOK_URL) pendingAlerts.length = 0;
+  while (pendingAlerts.length > 0) {
     const response = await fetch(DISCORD_WEBHOOK_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: "Job Scanner", content: alerts.join("\n").slice(0, 2000), allowed_mentions: { parse: [] } }),
+      body: JSON.stringify({ username: "Job Scanner", content: pendingAlerts[0]!.slice(0, 2000), allowed_mentions: { parse: [] } }),
     });
-    if (!response.ok) console.error(`[model-health] Discord webhook failed with status ${response.status}`);
+    if (!response.ok) throw new Error(`Discord webhook failed with status ${response.status}`);
+    pendingAlerts.shift();
+    await save();
   }
 }
 
 async function tick(): Promise<void> {
-  const age = health ? Date.now() - new Date(health.checked_at).getTime() : Infinity;
-  const due = age > (health?.blocked_reason ? RECHECK_WHEN_BLOCKED_MS : CHECK_EVERY_MS);
-  if (running || (!due && !recheckRequested)) return;
+  if (running) return;
   running = true;
-  recheckRequested = false;
   try {
-    await checkModels();
+    const age = health ? Date.now() - new Date(health.checked_at).getTime() : Infinity;
+    if (recheckRequested || age > (health?.blocked_reason ? RECHECK_WHEN_BLOCKED_MS : CHECK_EVERY_MS)) {
+      recheckRequested = false;
+      await checkModels();
+    }
+    await sendAlerts();
   } catch (error) {
-    console.error("[model-health] check failed:", error);
+    console.error("[model-health]", error);
   } finally {
     running = false;
   }

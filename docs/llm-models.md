@@ -2,16 +2,16 @@
 
 API : `https://integrate.api.nvidia.com/v1/chat/completions` (compatible OpenAI).
 
-`matcher/models.json` est la seule source des modèles utilisés. `pool` est classé du préféré au dernier secours : les `scorers` premiers notent, le premier synthétise. `NVIDIA_MODEL`, `NVIDIA_ENSEMBLE_SCORERS` et `NVIDIA_ENSEMBLE_SYNTHESIZER` permettent de le remplacer.
+`matcher/models.json` est la seule source des modèles utilisés. `pool` est classé du préféré au dernier secours : les `scorers` premiers notent, le premier synthétise. `NVIDIA_MODEL`, `NVIDIA_ENSEMBLE_SCORERS` et `NVIDIA_ENSEMBLE_SYNTHESIZER` permettent de changer les modèles préférés : le reste du pool sert toujours de secours. `job_fit_analyzer.py --model X` n'utilise que X.
 
 ## Guardrail
 
-- **Modèle retiré** (404, 410, `DEGRADED`) ou trop lent : remplacé aussitôt par le suivant du pool, sans nouvel essai.
-- **Réponse tronquée ou incomplète** : refusée, jamais convertie en score.
-- **Moins de `min_scorers` réponses** : l'analyse échoue au lieu de produire un score peu fiable.
-- **Contrôle quotidien** par un vrai appel à chaque modèle (toutes les heures si le scoring est bloqué). Résultat dans `GET /api/model-health`.
-- **Pas assez de modèles** : les analyses automatiques s'arrêtent, et reprennent seules au retour des modèles.
-- **Alerte Discord** : modèle retiré, scoring arrêté ou repris, nouveau modèle au catalogue.
+- **Modèle retiré** (404, 410, `DEGRADED`) ou trop lent : remplacé par le suivant du pool, sans nouvel essai. Vaut pour les notes, la synthèse et le mode modèle seul.
+- **Réponse inutilisable** (tronquée, vide, note absente ou hors de 1 à 5) : refusée, jamais convertie en score. Le verdict n'est pas contrôlé : certains modèles répondent `maybe`.
+- **Moins de `min_scorers` modèles distincts** : l'analyse échoue au lieu de produire un score peu fiable.
+- **Contrôle quotidien** par un vrai appel à chaque modèle, et à chaque démarrage si le scoring est bloqué (puis toutes les heures). Résultat dans `GET /api/model-health`.
+- **Pas assez de modèles, ou contrôle en panne** : les analyses automatiques et les reprises attendent, puis repartent seules. Une analyse lancée à la main n'est pas bloquée.
+- **Alerte Discord** : modèle retiré, scoring arrêté ou repris, 3 analyses de suite en échec, nouveau modèle au catalogue. Gardée et renvoyée tant que Discord ne l'a pas acceptée.
 - Chaque analyse enregistre les modèles qui l'ont produite (`analysis.models`).
 
 Un nouveau modèle n'est jamais adopté automatiquement : les scores changeraient sans prévenir. Le mesurer, puis l'ajouter à `models.json`.
