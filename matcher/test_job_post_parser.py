@@ -60,6 +60,19 @@ class ParserTest(unittest.TestCase):
         self.assertTrue(call.call_args.args[0].endswith("?in_iframe=1"))
         self.assertEqual((result["provider"], result["full_text"]), ("icims", "Own the roadmap"))
 
+    def test_requirements_survive_the_length_cap(self):
+        job = {"title": "PM", "description": "<p>" + "mot " * 6000 + "</p>", "requirements": "<li>Must hold a US work permit</li>"}
+        with mock.patch.object(parser, "fetch_json", return_value=job) as call:
+            result = parser.parse_url("https://apply.workable.com/j/ABC/apply/", "workable", "acme", "7")
+        self.assertIn("/jobs/ABC", call.call_args.args[0])
+        self.assertIn("US work permit", result["full_text"])
+        self.assertLess(len(result["full_text"]), parser.MAX_FULL_TEXT_CHARS + 500)
+
+    def test_employment_type_may_be_a_list(self):
+        page = '<script type="application/ld+json">{"@type":"JobPosting","title":"PM","employmentType":["FULL_TIME"],"description":"x"}</script>'
+        with mock.patch.object(parser, "fetch_text", return_value=page):
+            self.assertIsNotNone(parser.parse_url("https://careers-acme.icims.com/jobs/1/pm/job", "icims", "acme", "1")["employment_type"])
+
 
 if __name__ == "__main__":
     unittest.main()

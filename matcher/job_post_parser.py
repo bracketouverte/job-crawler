@@ -408,8 +408,13 @@ def build_result(url, provider, title, posted_datetime, location, compensation, 
     nice_to_have_requirements = nice_to_have_requirements or []
     # Headings vary too much to recognise them all. When a section is missing, pass the whole text on.
     sections_found = bool(responsibilities and requirements_summary)
+    full_text = str(concept_text or "").strip()
+    if len(full_text) > MAX_FULL_TEXT_CHARS:
+        full_text = full_text[:MAX_FULL_TEXT_CHARS]
+        cut = [item for item in [*requirements_summary, *nice_to_have_requirements] if item not in full_text]
+        full_text = "\n- ".join([full_text, *cut])
     return {
-        "full_text": None if sections_found else (str(concept_text or "").strip()[:MAX_FULL_TEXT_CHARS] or None),
+        "full_text": None if sections_found else (full_text or None),
         "url": url,
         "provider": provider,
         "title": title,
@@ -689,7 +694,8 @@ def parse_smartrecruiters(url, source_key, job_id):
 
 
 def parse_workable(url, source_key, job_id):
-    shortcode = urlparse(url).path.rstrip("/").rsplit("/", 1)[-1] or job_id
+    match = re.search(r"/j/([^/]+)", urlparse(url).path)  # the URL may end with /apply/
+    shortcode = match.group(1) if match else job_id
     job = fetch_json(f"https://apply.workable.com/api/v2/accounts/{source_key}/jobs/{shortcode}")
     place = job.get("location") or {}
     return build_from_html(
@@ -712,6 +718,10 @@ def parse_generic_jobposting(url, provider=None):
     sections = extract_sections_from_html(description)
     requirements, nice_to_have = split_requirement_sections(sections)
     location = extract_ld_json_location(jobposting)
+    employment_type = jobposting.get("employmentType") or ""
+    if isinstance(employment_type, list):
+        employment_type = " ".join(str(item) for item in employment_type)
+    employment_type = str(employment_type).replace("_", " ")
     workplace_type = infer_workplace_type(
         str(jobposting.get("jobLocationType", "")),
         location,
@@ -726,7 +736,7 @@ def parse_generic_jobposting(url, provider=None):
         location=location,
         compensation=extract_ld_json_compensation(jobposting) or infer_compensation(None, description),
         workplace_type=workplace_type,
-        employment_type=infer_employment_type(jobposting.get("employmentType"), description),
+        employment_type=infer_employment_type(employment_type, description),
         responsibilities=bulletize(select_section(sections, RESPONSIBILITY_KEYWORDS)),
         requirements_summary=requirements,
         nice_to_have_requirements=nice_to_have,
