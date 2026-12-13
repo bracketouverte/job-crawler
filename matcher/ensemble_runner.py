@@ -32,7 +32,7 @@ except ImportError:  # pragma: no cover - package import path
     )
 
 BASE_DIR = Path(__file__).parent
-DEFAULT_PROFILE_DIR = "career-ops"
+DEFAULT_PROFILE_DIR = os.environ.get("CAREER_OPS_DIR") or "career-ops"
 
 API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
 

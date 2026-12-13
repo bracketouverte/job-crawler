@@ -6,7 +6,7 @@ Ce que le code fait sans que le viewer le montre. Les numéros US renvoient au b
 
 | Fonction | Effet | Où | À savoir |
 |---|---|---|---|
-| Entreprises disparues (US-10) | Un site qui répond 4xx n'est plus interrogé pendant 3 à 10 jours | `crawler/src/dead-slugs.ts`, fichiers `dead_slugs_<provider>.json` | Une entreprise absente du catalogue peut être en pause : regarder ces fichiers d'abord |
+| Entreprises disparues (US-10) | Un site qui répond 404 ou 410 n'est plus interrogé pendant 3 à 10 jours | `crawler/src/dead-slugs.ts`, fichiers `dead_slugs_<provider>.json` | Une entreprise absente du catalogue peut être en pause : regarder ces fichiers d'abord |
 | Espacement des requêtes (US-12) | Pause aléatoire et navigateur simulé variable | `crawler/src/http.ts`, `runner.ts` | Pause seulement pour les fournisseurs lus en HTML. Effet jamais mesuré |
 | Coordonnées des offres (US-07) | Ajoute latitude et longitude à partir du lieu, hors ligne | `crawler/src/geo.ts`, colonnes `lat` et `lon` | Environ 20 % des offres. Renvoyées par l'API, mais aucun filtre ni écran ne les utilise |
 | Relevé du nombre d'offres (US-14) | Ajoute une ligne à `trends.jsonl` après chaque crawl | `crawler/src/trend-log.ts`, `GET /api/trends` | Aucun écran. Écrit seulement si le crawl va au bout : un crawl interrompu ne laisse pas de relevé |
@@ -17,7 +17,7 @@ Ce que le code fait sans que le viewer le montre. Les numéros US renvoient au b
 **Présélection par similarité (US-01, US-08)** : `matcher/embed_retrieve.py`, appelée par `viewer/src/lib/match-run.ts`. Elle compare le titre de l'offre aux rôles cibles et garde les 30 plus proches.
 
 - Elle ne s'exécute pas dans le conteneur du viewer : `numpy`, `onnxruntime`, `tokenizers` et le modèle `onnx_minilm/` n'y sont pas. L'erreur est ignorée et toutes les offres sont analysées.
-- Elle ne jouerait que sur un lot de plus de 30 offres. L'analyse automatique en traite une à la fois.
+- Elle ne jouerait que sur un lot de plus de 30 offres (`EMBED_RETRIEVE_TOP_K`). L'analyse automatique en traite une à la fois.
 - Essai hors conteneur sur 36 annonces de référence : elle distingue à peine mieux que le hasard les bonnes des mauvaises (AUC 0,59).
 
 ## Retirée

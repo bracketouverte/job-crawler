@@ -45,7 +45,8 @@ export const USER_LOCATION = (() => {
   try {
     const liveProfile = join(PROFILE_DIR, "config", "profile.yml"); // career-ops checkout
     const text = readFileSync(existsSync(liveProfile) ? liveProfile : join(PROFILE_DIR, "profile.yml"), "utf-8");
-    const m = text.match(/^\s*city:\s*["']?(.+?)["']?\s*$/m);
+    const location = text.match(/^location:[^\n]*\n(?:(?:[ \t]+[^\n]*|#[^\n]*)?(?:\n|$))*/m)?.[0] ?? "";
+    const m = location.match(/^\s*city:\s*["']?(.+?)["']?\s*$/m);
     return m ? m[1]!.trim() : "";
   } catch {
     return "";

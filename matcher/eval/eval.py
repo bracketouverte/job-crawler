@@ -41,7 +41,7 @@ from matching_intelligence import (
 )
 
 DEFAULT_FIXTURES = SCRIPT_DIR / "fixtures.json"
-DEFAULT_PROFILE_DIR = MATCHER_DIR / "career-ops"
+DEFAULT_PROFILE_DIR = MATCHER_DIR / (os.environ.get("CAREER_OPS_DIR") or "career-ops")
 
 PASS = "\033[92mPASS\033[0m"
 FAIL = "\033[91mFAIL\033[0m"
