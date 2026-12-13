@@ -1,4 +1,5 @@
 import { compactObjectStrings, firstString, joinStrings, requireList } from "../normalizers.js";
+import { readAllPages } from "../pagination.js";
 import { CrawlContext, NormalizedJob, ProviderCrawler, SourceEntry, WorkdaySource } from "../types.js";
 
 type WorkdayResponse = {
@@ -19,49 +20,31 @@ type WorkdayJob = {
 };
 
 const pageLimit = 20;
-const maxPagesPerSource = 1000;
 
 export const workdayCrawler: ProviderCrawler = {
   provider: "workday",
   async crawl(source: SourceEntry, context: CrawlContext): Promise<NormalizedJob[]> {
     const workday = source as WorkdaySource;
-    const jobs: WorkdayJob[] = [];
-
-    // Only the first page gives the total reliably: many sites answer 0 on the next ones.
-    let total: number | undefined;
-
-    for (let page = 0; page < maxPagesPerSource; page += 1) {
-      let postings: WorkdayJob[];
-      try {
-        const response = await fetchPage(workday, jobs.length, context);
-        postings = requireList<WorkdayJob>(response.jobPostings, "jobPostings");
-        if (page === 0 && typeof response.total === "number") total = response.total;
-      } catch (error) {
-        if (page === 0) throw error;
-        context.markIncomplete(`offset ${jobs.length}: ${error instanceof Error ? error.message : String(error)}`);
-        break;
-      }
-      jobs.push(...postings);
-
-      if (context.maxJobsPerSource !== undefined && jobs.length >= context.maxJobsPerSource) {
-        context.markIncomplete("job limit reached");
-        break;
-      }
-      if (total === undefined ? postings.length < pageLimit : postings.length === 0 || jobs.length >= total) {
-        // Some sites announce at most 2000 jobs, whatever they have
-        if (total !== undefined && (jobs.length < total || total === 2000)) {
-          context.markIncomplete(`${jobs.length} jobs read, ${total} announced`);
-        }
-        break;
-      }
-      if (page === maxPagesPerSource - 1) context.markIncomplete("page limit reached");
-    }
+    const jobs = await readAllPages<WorkdayJob>({
+      fetchPage: async (offset) => {
+        const { jobPostings, total } = await fetchPage(workday, offset, context);
+        return { items: requireList<WorkdayJob>(jobPostings, "jobPostings"), total: typeof total === "number" ? total : undefined };
+      },
+      id: workdayJobId,
+      pageSize: pageLimit,
+      maxItems: context.maxJobsPerSource,
+      totalCap: 2000,
+      markIncomplete: context.markIncomplete
+    });
 
     const key = `${workday.tenant}/${workday.shard}/${workday.site}`;
-    const jobsToReturn = context.maxJobsPerSource === undefined ? jobs : jobs.slice(0, context.maxJobsPerSource);
-    return jobsToReturn.map((job) => normalizeWorkdayJob(workday, key, job, context.fetchedAt()));
+    return jobs.map((job) => normalizeWorkdayJob(workday, key, job, context.fetchedAt()));
   }
 };
+
+function workdayJobId(job: WorkdayJob): string {
+  return firstString(job.jobId, job.id, job.externalPath, job.title) ?? "unknown";
+}
 
 async function fetchPage(source: WorkdaySource, offset: number, context: CrawlContext): Promise<WorkdayResponse> {
   const url = `https://${source.tenant}.${source.shard}.myworkdayjobs.com/wday/cxs/${source.tenant}/${source.site}/jobs`;
@@ -79,7 +62,7 @@ export function normalizeWorkdayJob(
   job: WorkdayJob,
   fetchedAt: string
 ): NormalizedJob {
-  const id = firstString(job.jobId, job.id, job.externalPath, job.title) ?? "unknown";
+  const id = workdayJobId(job);
   const externalPath = firstString(job.externalPath);
   
   // Reconstruct full job URL with locale and site

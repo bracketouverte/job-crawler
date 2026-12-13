@@ -12,6 +12,11 @@ export function sourceKey(provider: Provider, source: SourceEntry): string {
   return `${source.tenant}/${source.shard}/${source.site}`;
 }
 
+/** "acme" for both "acme" and "careers-acme" */
+export function icimsSlug(identifier: string): string {
+  return identifier.replace(/^(?:careers-)+/, "").replace(/^-+/, "");
+}
+
 export function isProvider(value: string): value is Provider {
   return providerSet.has(value);
 }
@@ -61,7 +66,7 @@ export async function loadSourceFile(sourcesDir: string, provider: Provider): Pr
 
   if (provider === "icims") {
     // The same site is listed twice, as "acme" and "careers-acme". Its jobs are stored under "acme".
-    const slugs = new Set((parsed.companies as IdentifierSource[]).map((source) => source.identifier.replace(/^careers-/, "").replace(/^-/, "")));
+    const slugs = new Set((parsed.companies as IdentifierSource[]).map((source) => icimsSlug(source.identifier)));
     slugs.delete("");
     parsed.companies = [...slugs].map((identifier) => ({ identifier }));
   }

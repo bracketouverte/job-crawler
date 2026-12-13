@@ -5,7 +5,7 @@ import { CatalogStore } from "./catalog-store.js";
 import { loadDeadSlugs, markDead } from "./dead-slugs.js";
 import { HttpError, createHttpClient } from "./http.js";
 import { crawlerByProvider } from "./providers/index.js";
-import { isProvider, loadSourceFile, sourceKey } from "./source-loader.js";
+import { icimsSlug, isProvider, loadSourceFile, sourceKey } from "./source-loader.js";
 import { CrawlFailure, CrawlReport, NormalizedJob, Provider, ProviderStats, providers, SourceEntry } from "./types.js";
 
 export type RunOptions = {
@@ -157,7 +157,7 @@ export async function runCrawler(options: RunOptions): Promise<CrawlReport> {
         stats[item.provider].jobs += emitted;
       } catch (error) {
         recordFailure(failures, stats[item.provider], item.provider, key, error);
-        if (stateDir && error instanceof HttpError && error.status !== undefined) {
+        if (stateDir && error instanceof HttpError && !error.blocked && error.status !== undefined) {
           if (markDead(stateDir, item.provider, key, error.status)) {
             catalogStore?.removeMissingJobs(item.provider, key, startedAt);
           }
@@ -339,7 +339,7 @@ async function loadExcludedSources(file: string | undefined): Promise<Set<string
 }
 
 function exclusionKey(provider: Provider, key: string): string {
-  return `${provider}:${key}`;
+  return `${provider}:${provider === "icims" ? icimsSlug(key) : key}`;
 }
 
 function isFreshEnough(updatedAt: string | null, minUpdatedAtMs: number): boolean {

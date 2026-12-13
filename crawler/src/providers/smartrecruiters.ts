@@ -1,4 +1,5 @@
 import { firstString, joinStrings, requireList } from "../normalizers.js";
+import { readAllPages } from "../pagination.js";
 import { CrawlContext, IdentifierSource, NormalizedJob, ProviderCrawler, SourceEntry } from "../types.js";
 
 type SmartRecruitersResponse = {
@@ -64,38 +65,27 @@ export async function fetchSmartRecruitersJobs(
   urlTemplate: string,
   context: CrawlContext
 ): Promise<SmartRecruitersJob[]> {
-  const jobs: SmartRecruitersJob[] = [];
-  let offset = 0;
   const pageSize = 100;
 
-  while (true) {
-    const url = withPaging(renderTemplate(urlTemplate, { identifier }), offset, pageSize);
-    let response: SmartRecruitersResponse | SmartRecruitersJob[];
-    try {
-      response = await context.http.getJson<SmartRecruitersResponse | SmartRecruitersJob[]>(url);
-    } catch (error) {
-      if (offset === 0) throw error;
-      context.markIncomplete(`offset ${offset}: ${error instanceof Error ? error.message : String(error)}`);
-      return jobs;
-    }
-    const page = extractJobs(response);
-    jobs.push(...page);
+  return readAllPages<SmartRecruitersJob>({
+    fetchPage: async (offset) => {
+      const url = withPaging(renderTemplate(urlTemplate, { identifier }), offset, pageSize);
+      const response = await context.http.getJson<SmartRecruitersResponse | SmartRecruitersJob[]>(url);
+      const items = extractJobs(response);
+      if (Array.isArray(response)) {
+        return { items, total: items.length }; // the whole list at once
+      }
+      return { items, total: typeof response.totalFound === "number" ? response.totalFound : undefined };
+    },
+    id: smartRecruitersJobId,
+    pageSize,
+    maxItems: context.maxJobsPerSource,
+    markIncomplete: context.markIncomplete
+  });
+}
 
-    if (context.maxJobsPerSource !== undefined && jobs.length >= context.maxJobsPerSource) {
-      context.markIncomplete("job limit reached");
-      return jobs.slice(0, context.maxJobsPerSource);
-    }
-
-    if (!shouldFetchNextPage(response, page.length, offset, pageSize)) {
-      return jobs;
-    }
-    if (page.length === 0) {
-      context.markIncomplete(`empty page at offset ${offset}`);
-      return jobs;
-    }
-
-    offset += page.length;
-  }
+function smartRecruitersJobId(job: SmartRecruitersJob): string {
+  return firstString(job.id, job.uuid, job.jobId, job.refNumber, job.ref, job.name, job.title) ?? "unknown";
 }
 
 export function normalizeSmartRecruitersJob(
@@ -104,7 +94,7 @@ export function normalizeSmartRecruitersJob(
   fetchedAt: string,
   jobIdTemplate = defaultJobIdTemplate
 ): NormalizedJob {
-  const id = firstString(job.id, job.uuid, job.jobId, job.refNumber, job.ref, job.name, job.title) ?? "unknown";
+  const id = smartRecruitersJobId(job);
   const postedAt = firstString(job.releasedDate, job.createdOn);
 
   return {
@@ -133,24 +123,6 @@ function extractJobs(response: SmartRecruitersResponse | SmartRecruitersJob[]): 
   return requireList<SmartRecruitersJob>(response.content ?? response.jobs ?? response.postings, "content");
 }
 
-function shouldFetchNextPage(
-  response: SmartRecruitersResponse | SmartRecruitersJob[],
-  pageLength: number,
-  offset: number,
-  pageSize: number
-): boolean {
-  if (Array.isArray(response)) {
-    return false;
-  }
-
-  const totalFound = typeof response.totalFound === "number" ? response.totalFound : undefined;
-  if (totalFound !== undefined) {
-    return offset + pageLength < totalFound;
-  }
-
-  return pageLength === pageSize;
-}
-
 function renderTemplate(template: string, values: Record<string, string>): string {
   return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) => {
     const value = values[key];
@@ -160,12 +132,8 @@ function renderTemplate(template: string, values: Record<string, string>): strin
 
 function withPaging(url: string, offset: number, limit: number): string {
   const parsed = new URL(url);
-  if (!parsed.searchParams.has("offset")) {
-    parsed.searchParams.set("offset", String(offset));
-  }
-  if (!parsed.searchParams.has("limit")) {
-    parsed.searchParams.set("limit", String(limit));
-  }
+  parsed.searchParams.set("offset", String(offset));
+  parsed.searchParams.set("limit", String(limit));
   return parsed.toString();
 }
 
