@@ -92,7 +92,8 @@ def check_analysis(parsed):
     if not isinstance(parsed.get("verdict"), str) or not parsed["verdict"].strip():
         raise InvalidAnswer("invalid analysis: no verdict")
     blockers = parsed.get("blockers")
-    if not isinstance(blockers, list) or not all(isinstance(b, (str, dict)) for b in blockers):
+    # Each blocker lowers the score or the verdict: an empty one must not count
+    if not isinstance(blockers, list) or not all(isinstance(b, (str, dict)) and b and str(b).strip() for b in blockers):
         raise InvalidAnswer("invalid analysis: no valid blockers list")
     return parsed
 

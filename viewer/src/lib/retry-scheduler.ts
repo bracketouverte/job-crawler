@@ -38,12 +38,12 @@ async function retryDiscordItem(item: QueueItem): Promise<void> {
   }
 }
 
+function isDue(item: QueueItem): boolean {
+  return item.status === "retrying" && !!item.next_retry_at && new Date(item.next_retry_at).getTime() <= Date.now();
+}
+
 async function tick(): Promise<void> {
-  const now = Date.now();
-  const items = await readQueue();
-  const due = items.filter(
-    (item) => item.status === "retrying" && item.next_retry_at && new Date(item.next_retry_at).getTime() <= now,
-  );
+  const due = (await readQueue()).filter(isDue);
 
   const relaunched = new Set<string>();
   for (const item of due) {
@@ -59,6 +59,9 @@ async function tick(): Promise<void> {
       if (relaunched.has(runId) || activeRunIds.has(runId)) continue;
       relaunched.add(runId);
     }
+
+    // Earlier items take minutes: another tick may have handled this one meanwhile
+    if (!(await readQueue()).some((i) => i.id === item.id && isDue(i))) continue;
 
     // Mark as running before we start so concurrent ticks don't double-fire
     await upsertQueueItem({ ...item, status: "running", updated_at: new Date().toISOString() });

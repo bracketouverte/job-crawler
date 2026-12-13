@@ -68,7 +68,7 @@ class GuardrailTest(unittest.TestCase):
     def test_unusable_answers_are_not_scores(self):
         off_scale = GOOD.replace("4.0", "8")
         for answer in (CUT, off_scale, GOOD.replace("4.0", "true"), GOOD.replace("4.0", "NaN"),
-                       GOOD.replace("[]", "[null]"), "{}", "", None, []):
+                       GOOD.replace("[]", "[null]"), GOOD.replace("[]", "[{}]"), GOOD.replace("[]", '[" "]'), "{}", "", None, []):
             with self.subTest(answer=answer):
                 models, calls = self.analyze({"c": answer})
                 self.assertEqual(models["scorers"], ["a", "b", "d"])
