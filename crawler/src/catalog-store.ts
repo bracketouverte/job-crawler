@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import Database from "better-sqlite3";
-import { NormalizedJob } from "./types.js";
+import { NormalizedJob, Provider } from "./types.js";
 import { classifyTier, canonicalizeEmploymentType } from "./normalizers.js";
 import { resolveCoords } from "./geo.js";
 
@@ -34,7 +34,7 @@ export class CatalogStore {
   private readonly db: ReturnType<typeof Database>;
   private readonly upsertOne: ReturnType<ReturnType<typeof Database>["prepare"]>;
   private readonly insertMany: (rows: NormalizedJob[], runId: string) => void;
-  private readonly deleteMissingStatement: ReturnType<ReturnType<typeof Database>["prepare"]>;
+  private readonly deleteMissingStatement: Database.Statement<[string, string, string]>;
   private readonly selectAllStatement: ReturnType<ReturnType<typeof Database>["prepare"]>;
 
   constructor(dbPath: string) {
@@ -171,7 +171,9 @@ export class CatalogStore {
         });
       }
     });
-    this.deleteMissingStatement = this.db.prepare(`DELETE FROM catalog_jobs WHERE seen_run_id <> ?`);
+    this.deleteMissingStatement = this.db.prepare(
+      `DELETE FROM catalog_jobs WHERE provider = ? AND source_key = ? AND seen_run_id <> ?`
+    );
     this.selectAllStatement = this.db.prepare(`
       SELECT
         provider,
@@ -207,8 +209,12 @@ export class CatalogStore {
     this.insertMany(jobs, runId);
   }
 
-  finalizeRun(runId: string): void {
-    this.deleteMissingStatement.run(runId);
+  /**
+   * Remove the jobs a source no longer lists. Call it only once the source has answered: a source that
+   * refused or timed out says nothing about its jobs.
+   */
+  removeMissingJobs(provider: Provider, sourceKey: string, runId: string): void {
+    this.deleteMissingStatement.run(provider, sourceKey, runId);
   }
 
   async exportJsonl(filePath: string): Promise<void> {

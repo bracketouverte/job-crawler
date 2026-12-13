@@ -129,6 +129,9 @@ export async function runCrawler(options: RunOptions): Promise<CrawlReport> {
         });
         if (catalogStore !== undefined) {
           catalogStore.recordJobs(jobs, startedAt);
+          if (options.maxJobsPerSource === undefined) {
+            catalogStore.removeMissingJobs(item.provider, key, startedAt);
+          }
         }
 
         let emitted = 0;
@@ -150,7 +153,9 @@ export async function runCrawler(options: RunOptions): Promise<CrawlReport> {
       } catch (error) {
         recordFailure(failures, stats[item.provider], item.provider, key, error);
         if (stateDir && error instanceof HttpError && error.status !== undefined) {
-          markDead(stateDir, item.provider, key, error.status);
+          if (markDead(stateDir, item.provider, key, error.status)) {
+            catalogStore?.removeMissingJobs(item.provider, key, startedAt);
+          }
         }
       } finally {
         completed += 1;
@@ -162,7 +167,6 @@ export async function runCrawler(options: RunOptions): Promise<CrawlReport> {
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
     if (catalogStore !== undefined) {
-      catalogStore.finalizeRun(startedAt);
       if (options.catalogFile !== undefined) {
         await catalogStore.exportJsonl(options.catalogFile);
       }

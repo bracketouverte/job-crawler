@@ -51,9 +51,10 @@ export function loadDeadSlugs(stateDir: string, provider: string): Set<string> {
   return new Set(Object.keys(load(stateDir, provider)));
 }
 
-export function markDead(stateDir: string, provider: string, slug: string, code: number): void {
-  if (!DEAD_STATUSES.has(code)) return;
+export function markDead(stateDir: string, provider: string, slug: string, code: number): boolean {
+  if (!DEAD_STATUSES.has(code)) return false;
   const data = load(stateDir, provider);
   data[slug] = { deadAt: new Date().toISOString(), code, ttlDays: randomTtl() };
   save(stateDir, provider, data);
+  return true;
 }
