@@ -24,6 +24,8 @@ import argparse
 import numpy as np
 from pathlib import Path
 
+from profile_source import load_profile
+
 ONNX_DIR = Path(__file__).resolve().parent / "onnx_minilm"
 
 
@@ -75,8 +77,7 @@ def load_target_roles(profile_dir: str) -> list[str]:
     """
     try:
         import yaml
-        path = Path(profile_dir) / "profile.yml"
-        data = yaml.safe_load(path.read_text())
+        data = yaml.safe_load(load_profile(profile_dir)["profile.yml"])
         raw = data.get("target_roles", [])
 
         roles: list[str] = []

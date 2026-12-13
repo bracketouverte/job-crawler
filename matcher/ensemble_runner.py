@@ -16,6 +16,7 @@ try:
         format_match_context,
     )
     from job_post_parser import to_jsonld
+    from profile_source import load_profile
     from model_pool import (
         MIN_SCORERS, SCORERS, SYNTHESIZER, InvalidAnswer, ModelUnavailable, check_analysis, read_content, with_fallbacks,
     )
@@ -27,6 +28,7 @@ except ImportError:  # pragma: no cover - package import path
         format_match_context,
     )
     from .job_post_parser import to_jsonld
+    from .profile_source import load_profile
     from .model_pool import (
         MIN_SCORERS, SCORERS, SYNTHESIZER, InvalidAnswer, ModelUnavailable, check_analysis, read_content, with_fallbacks,
     )
@@ -165,16 +167,6 @@ Scores 1.0-5.0."""
 def log(msg):
     # One write per line: the viewer parses them, and scorers log from parallel threads
     print(f"{msg}\n", end="", file=sys.stderr, flush=True)
-
-
-def load_profile(profile_dir):
-    files = ["profile.yml", "portals.yml", "cv.md", "_profile.md"]
-    root = Path(profile_dir) if Path(profile_dir).is_absolute() else BASE_DIR / profile_dir
-    data = {}
-    for f in files:
-        p = root / f
-        data[f] = p.read_text(encoding="utf-8") if p.exists() else f"File {f} not found"
-    return data
 
 
 # build_profile_text is imported from matching_intelligence

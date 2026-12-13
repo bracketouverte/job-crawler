@@ -23,6 +23,7 @@ try:
         format_match_context,
     )
     from job_post_parser import to_jsonld
+    from profile_source import load_profile
     from model_pool import POOL, InvalidAnswer, ModelUnavailable, check_analysis, read_content, with_fallbacks
 except ImportError:  # pragma: no cover - package import path
     from .matching_intelligence import (
@@ -32,6 +33,7 @@ except ImportError:  # pragma: no cover - package import path
         format_match_context,
     )
     from .job_post_parser import to_jsonld
+    from .profile_source import load_profile
     from .model_pool import POOL, InvalidAnswer, ModelUnavailable, check_analysis, read_content, with_fallbacks
 
 # ============ CONFIGURATION ============
@@ -110,26 +112,6 @@ def _first_target_role(profile_yml_text: str) -> str:
 def log_progress(message):
     """Writes a progress log to stderr without polluting JSON output."""
     print(message, file=sys.stderr, flush=True)
-
-
-def load_profile_files(profile_dir=DEFAULT_PROFILE_DIR):
-    """Loads the 4 profile files."""
-    files = ["profile.yml", "portals.yml", "cv.md", "_profile.md"]
-    profile_data = {}
-    profile_root = Path(profile_dir)
-    if not profile_root.is_absolute():
-        profile_root = BASE_DIR / profile_root
-
-    for filename in files:
-        filepath = profile_root / filename
-        if filepath.exists():
-            with open(filepath, "r", encoding="utf-8") as f:
-                profile_data[filename] = f.read()
-        else:
-            print(f"⚠️  Missing file: {filename}")
-            profile_data[filename] = f"File {filename} not found"
-
-    return profile_data
 
 
 def build_system_prompt(profile_data):
@@ -1254,7 +1236,7 @@ def main():
         sys.exit(1)
 
     print("📁 Loading profile files...")
-    profile_data = load_profile_files(args.profile_dir)
+    profile_data = load_profile(args.profile_dir)
     system_prompt = build_system_prompt(profile_data)
     profile_text = build_profile_text(profile_data)
 

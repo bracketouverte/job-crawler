@@ -29,6 +29,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 MATCHER_DIR = SCRIPT_DIR.parent
 sys.path.insert(0, str(MATCHER_DIR))
 
+from profile_source import load_profile
 from matching_intelligence import (
     build_candidate_model,
     build_job_model,
@@ -50,15 +51,6 @@ WARN = "\033[93mWARN\033[0m"
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-def load_profile(profile_dir: Path) -> dict[str, str]:
-    files = ["profile.yml", "portals.yml", "cv.md", "_profile.md"]
-    data = {}
-    for f in files:
-        p = profile_dir / f
-        data[f] = p.read_text(encoding="utf-8") if p.exists() else ""
-    return data
-
 
 def check(label: str, condition: bool, detail: str = "", verbose: bool = False) -> bool:
     status = PASS if condition else FAIL

@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
-import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import type { CartJobPayload } from "./types.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -14,7 +14,7 @@ export const SCORE_NOTIFICATIONS_PATH = process.env.SCORE_NOTIFICATIONS_PATH ?? 
 export const RETRY_QUEUE_PATH = process.env.RETRY_QUEUE_PATH ?? join(STATE_DIR, "retry-queue.json");
 export const MATCHER_DIR = process.env.MATCHER_DIR ?? "/matcher";
 export const PYTHON_BIN = process.env.PYTHON_BIN ?? "python3";
-export const CAREER_OPS_DIR = process.env.CAREER_OPS_DIR?.trim() ?? "career-ops";
+export const PROFILE_DIR = resolve(MATCHER_DIR, process.env.CAREER_OPS_DIR?.trim() || "career-ops");
 // Same source and overrides as matcher/model_pool.py
 const modelConfig = JSON.parse(readFileSync(join(MATCHER_DIR, "models.json"), "utf-8")) as { pool: string[]; scorers: number };
 const envScorers = (process.env.NVIDIA_ENSEMBLE_SCORERS ?? "").split(",").map((m) => m.trim()).filter(Boolean);
@@ -43,8 +43,8 @@ export const LOGO_CACHE_MAX = 2000;
 // Parse user location city from profile.yml without a YAML dependency
 export const USER_LOCATION = (() => {
   try {
-    const root = CAREER_OPS_DIR.startsWith("/") ? CAREER_OPS_DIR : join(MATCHER_DIR, CAREER_OPS_DIR);
-    const text = readFileSync(join(root, "profile.yml"), "utf-8");
+    const liveProfile = join(PROFILE_DIR, "config", "profile.yml"); // career-ops checkout
+    const text = readFileSync(existsSync(liveProfile) ? liveProfile : join(PROFILE_DIR, "profile.yml"), "utf-8");
     const m = text.match(/^\s*city:\s*["']?(.+?)["']?\s*$/m);
     return m ? m[1]!.trim() : "";
   } catch {

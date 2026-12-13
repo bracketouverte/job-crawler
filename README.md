@@ -104,6 +104,8 @@ Models and their fallback order are defined in `matcher/models.json`. A separate
 
 `CAREER_OPS_DIR` is configured in `.env` and `.env.example`, so each user can choose their own local folder name under `matcher/`. Those generated profile files are intentionally not tracked in Git.
 
+To avoid keeping a copy, point the matcher at a career-ops checkout, mounted read-only: set `CAREER_OPS_HOST_DIR` to its absolute path and `CAREER_OPS_DIR=/career-ops`. Only the parts useful for scoring are sent to the LLM; the list is in `matcher/profile_source.py`.
+
 ### 5. Start the local viewer
 
 ```bash

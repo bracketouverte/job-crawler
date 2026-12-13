@@ -10,7 +10,7 @@ import {
   MATCH_RUNS_DIR,
   MATCHER_DIR,
   PYTHON_BIN,
-  CAREER_OPS_DIR,
+  PROFILE_DIR,
   activeRunIds,
   activeRunProcesses,
 } from "./config.js";
@@ -453,7 +453,7 @@ export async function executeMatchRunFromInput(runId: string, mode?: string): Pr
     const script = isEnsemble ? join(MATCHER_DIR, "ensemble_runner.py") : join(MATCHER_DIR, "job_fit_analyzer.py");
     const pipelineTag = isEnsemble ? "claude-ensemble" : "claude";
     await runCommand(PYTHON_BIN, [script, "--jobs-jsonl", matchRunInputPath(runId), "--results-jsonl",
-      matchRunResultsPath(runId), "--profile-dir", join(MATCHER_DIR, CAREER_OPS_DIR), "--pipeline", pipelineTag],
+      matchRunResultsPath(runId), "--profile-dir", PROFILE_DIR, "--pipeline", pipelineTag],
       { env: process.env, logPrefix: `match-run ${runId}`, logFile: matchRunLogPath(runId), onLine: logLineHandler, onSpawn: (child) => activeRunProcesses.set(runId, child) });
 
     const results = await readJsonl(matchRunResultsPath(runId)) as Array<Record<string, unknown>>;
@@ -503,7 +503,7 @@ export async function executeMatchRunFromInput(runId: string, mode?: string): Pr
  */
 async function embedRetrieveFilter(inputJsonlPath: string, topK: number): Promise<Set<string> | null> {
   const retrieveScript = join(MATCHER_DIR, "embed_retrieve.py");
-  const profileDir = join(MATCHER_DIR, CAREER_OPS_DIR);
+  const profileDir = PROFILE_DIR;
   try {
     const stdout = await runCommand(
       PYTHON_BIN,
@@ -658,7 +658,7 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
         "--results-jsonl",
         matchRunResultsPath(runId),
         "--profile-dir",
-        join(MATCHER_DIR, CAREER_OPS_DIR),
+        PROFILE_DIR,
         "--pipeline",
         pipelineTag,
       ],
