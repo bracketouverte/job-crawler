@@ -723,6 +723,27 @@ def evaluate_location_compatibility(candidate: dict, job: dict) -> dict:
     }
 
 
+_OPEN_LOCATION_RE = re.compile(
+    r"\b(?:anywhere|worldwide|world[- ]wide|global(?:ly)?|international|americas?|amer|nationwide|multiple|various)\b", flags=re.I)
+
+
+def foreign_location(location: str, candidate: dict) -> str | None:
+    """
+    Reason why the ad's location field rules the candidate out, or None.
+
+    Reads the location field only: the body of an ad names countries for many other reasons.
+    Returns None on any doubt, so that the models decide.
+    """
+    text = str(location or "")
+    home = set(candidate.get("countries") or [])
+    countries = set(_country_codes_in_text(text))
+    if not home or not countries or countries & home:
+        return None
+    if _OPEN_LOCATION_RE.search(text) or ("US" in home and _us_regions_in_text(text)):
+        return None
+    return f"Job location is {text.strip()}; candidate is in {', '.join(sorted(home))}."
+
+
 def match_tools(jd_tools: list[str], candidate_tools: list[str]) -> list[dict]:
     """Match JD tools against candidate tools list."""
     candidate_keys = {_normalize_key(t): t for t in candidate_tools}

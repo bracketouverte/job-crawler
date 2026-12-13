@@ -6,6 +6,7 @@ Ce que le code fait sans que le viewer le montre. Les numéros US renvoient au b
 
 | Fonction | Effet | Où | À savoir |
 |---|---|---|---|
+| Filtre de lieu sans LLM | Une offre dont le lieu nomme seulement d'autres pays que celui du profil reçoit 1,0 sans appeler de modèle | `foreign_location()` dans `matcher/matching_intelligence.py`, appelée par `ensemble_runner.py` | Lit le champ lieu, jamais le texte. Au moindre doute, les modèles décident. Ne s'applique pas au modèle seul (`job_fit_analyzer.py`) |
 | Entreprises disparues (US-10) | Un site qui répond 404 ou 410 n'est plus interrogé pendant 3 à 10 jours | `crawler/src/dead-slugs.ts`, fichiers `dead_slugs_<provider>.json` | Une entreprise absente du catalogue peut être en pause : regarder ces fichiers d'abord |
 | Espacement des requêtes (US-12) | Pause aléatoire et navigateur simulé variable | `crawler/src/http.ts`, `runner.ts` | Pause seulement pour les fournisseurs lus en HTML. Effet jamais mesuré |
 | Coordonnées des offres (US-07) | Ajoute latitude et longitude à partir du lieu, hors ligne | `crawler/src/geo.ts`, colonnes `lat` et `lon` | Environ 20 % des offres. Renvoyées par l'API, mais aucun filtre ni écran ne les utilise |

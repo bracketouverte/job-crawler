@@ -11,8 +11,10 @@ import requests
 try:
     from matching_intelligence import (
         build_match_context,
+        build_candidate_model,
         build_match_context_from_profile_data,
         build_profile_text,
+        foreign_location,
         format_match_context,
     )
     from profile_source import load_profile
@@ -22,8 +24,10 @@ try:
 except ImportError:  # pragma: no cover - package import path
     from .matching_intelligence import (
         build_match_context,
+        build_candidate_model,
         build_match_context_from_profile_data,
         build_profile_text,
+        foreign_location,
         format_match_context,
     )
     from .profile_source import load_profile
@@ -492,6 +496,18 @@ def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_
 MAX_JOB_CONCURRENCY = int(os.environ.get("ENSEMBLE_JOB_CONCURRENCY", "1"))
 
 
+def _location_rejection(reason, pipeline_tag):
+    """Analysis of an ad ruled out by its location alone: same shape as a scored one, without a scorecard."""
+    blocker = f"Geographic mismatch: {reason}"
+    return {
+        "score": 0, "score_5": 1.0, "verdict": "no", "application_recommendation": "do_not_apply",
+        "role_summary": {"tldr": f"Not analyzed by the models. {reason}"},
+        "gaps": [{"gap": blocker, "severity": "high", "blocker": True, "mitigation": ""}],
+        "blockers": [blocker], "forces": [], "faiblesses": [], "tool_match": [],
+        "pipeline": pipeline_tag, "models": [],
+    }
+
+
 def _process_one_job(idx, line, profile_text, profile_data, pipeline_tag, cache_dir):
     """Analyze a single job line. Returns (idx, row_dict, status)."""
     i = idx + 1
@@ -513,6 +529,14 @@ def _process_one_job(idx, line, profile_text, profile_data, pipeline_tag, cache_
     if not jd_text:
         log(f"[ensemble-batch] {job_label} | empty jd_text")
         return idx, None, "empty"
+
+    reason = foreign_location(job.get("location"), build_candidate_model(profile_data)) if profile_data else None
+    if reason:
+        log(f"[ensemble-batch] {job_label} | skipped, no model called | {reason}")
+        return idx, {
+            "provider": provider, "source_key": source_key, "job_id": job_id, "title": title,
+            "status": "ok", "elapsed": 0, "analysis": _location_rejection(reason, pipeline_tag),
+        }, "ok"
 
     log(f"[ensemble-batch] {job_label} | start | jd_chars={len(jd_text)}")
     t0 = time.time()
