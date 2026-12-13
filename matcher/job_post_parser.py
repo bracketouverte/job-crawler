@@ -406,15 +406,14 @@ def extract_concepts(title, *blocks, limit=10):
 
 def build_result(url, provider, title, posted_datetime, location, compensation, workplace_type, employment_type, responsibilities, requirements_summary, concept_text, nice_to_have_requirements=None):
     nice_to_have_requirements = nice_to_have_requirements or []
-    # Headings vary too much to recognise them all. When a section is missing, pass the whole text on.
-    sections_found = bool(responsibilities and requirements_summary)
+    # Headings vary too much to recognise them all, so the models get the whole text.
     full_text = str(concept_text or "").strip()
     if len(full_text) > MAX_FULL_TEXT_CHARS:
         full_text = full_text[:MAX_FULL_TEXT_CHARS]
         cut = [item for item in [*requirements_summary, *nice_to_have_requirements] if item not in full_text]
         full_text = "\n- ".join([full_text, *cut])
     return {
-        "full_text": None if sections_found else (full_text or None),
+        "full_text": full_text or None,
         "url": url,
         "provider": provider,
         "title": title,
@@ -728,7 +727,7 @@ def parse_generic_jobposting(url, provider=None):
         description,
     )
 
-    return build_result(
+    result = build_result(
         url=url,
         provider=provider,
         title=jobposting.get("title"),
@@ -742,6 +741,12 @@ def parse_generic_jobposting(url, provider=None):
         nice_to_have_requirements=nice_to_have,
         concept_text="\n".join(html_to_lines(description)),
     )
+    # Where applicants may live, which can differ from the office in jobLocation
+    applicants = jobposting.get("applicantLocationRequirements")
+    if applicants:
+        result["applicant_location"] = "; ".join(
+            str(item.get("name") if isinstance(item, dict) else item) for item in (applicants if isinstance(applicants, list) else [applicants]))
+    return result
 
 
 def extract_jobposting_ld_json(raw_html):

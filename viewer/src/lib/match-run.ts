@@ -211,8 +211,8 @@ export function persistParsedMetadata(job: JobRow, parsed: ParsedJobPost): void 
   }
 }
 
-function hasWholeAd(parsed: ParsedJobPost): boolean {
-  return Boolean(parsed.full_text || (parsed.responsibilities?.length && parsed.requirements_summary?.length));
+function hasSections(parsed: ParsedJobPost): boolean {
+  return Boolean(parsed.responsibilities?.length && parsed.requirements_summary?.length);
 }
 
 export function buildJdText(parsed: ParsedJobPost, job: JobRow): string {
@@ -278,8 +278,8 @@ export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: M
         active++;
 
         const storedParsed = job.parsed_jd ? (() => { try { return JSON.parse(job.parsed_jd) as ParsedJobPost; } catch { return null; } })() : null;
-        // Ads stored before full_text existed may lack a section: read those again.
-        const cachedParsed = storedParsed && hasWholeAd(storedParsed) ? storedParsed : null;
+        // Ads stored before full_text existed hold extracts only: read those again.
+        const cachedParsed = storedParsed?.full_text ? storedParsed : null;
 
         const task: Promise<void> = cachedParsed
           ? appendMatchRunLog(runId, `[parse] ${jobLabel} | cached`).then(() => {
@@ -293,7 +293,8 @@ export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: M
                   runId,
                   `[parse] ${jobLabel} | success | provider=${parsed.provider ?? job.provider} title=${parsed.title ?? job.title ?? "n/a"}`,
                 );
-                if (storedParsed && !hasWholeAd(parsed)) {
+                // The ad may have closed since: never replace what we have with less.
+                if (storedParsed && (!parsed.full_text || (hasSections(storedParsed) && !hasSections(parsed)))) {
                   results[idx] = { parsed: storedParsed, parseError: null };
                   return;
                 }
@@ -338,6 +339,8 @@ export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: M
         title: parsed.title ?? job.title,
         company: companyName(job),
         location: parsed.location ?? job.location,
+        catalog_location: job.location,
+        applicant_location: parsed.applicant_location,
         employment_type: parsed.employment_type ?? job.employment_type,
         compensation: isRealCompensation(parsed.compensation) ? parsed.compensation : sanitizeJob(job).compensation,
         workplace_type: parsed.workplace_type,
@@ -424,9 +427,9 @@ export async function executeMatchRunFromInput(runId: string, mode?: string): Pr
     }
   };
 
-  const markAllDone = (scoreByJobKey: Map<string, number>, errorByJobKey: Map<string, string>): void => {
+  const markAllDone = (scoreByJobKey: Map<string, number>, errorByJobKey: Map<string, string>, ruledOut: Set<string>): void => {
     for (let i = 0; i < queueItems.length; i++) {
-      queueItems[i] = finishedItem(queueItems[i], scoreByJobKey, errorByJobKey);
+      queueItems[i] = finishedItem(queueItems[i], scoreByJobKey, errorByJobKey, ruledOut);
       upsertQueueItem(queueItems[i]).catch(() => {});
     }
   };
@@ -460,10 +463,12 @@ export async function executeMatchRunFromInput(runId: string, mode?: string): Pr
     const matchedCount = results.filter((row) => row.status === "ok").length;
     const failedCount = results.filter((row) => row.status === "error").length;
     const errorByJobKey = rowErrors(results);
-    if (results.length > 0 && matchedCount === 0 && failedCount === results.length) {
+    const ruledOut = ruledOutKeys(results);
+    const modelSucceeded = matchedCount > ruledOut.size;
+    if (failedCount > 0 && !modelSucceeded) {
       throw new Error([...new Set(errorByJobKey.values())].join(" | "));
     }
-    recordRunOutcome(matchedCount > 0, errorByJobKey.values());
+    recordRunOutcome(modelSucceeded, errorByJobKey.values());
 
     const scoreByJobKey = new Map<string, number>();
     for (const row of results) {
@@ -476,7 +481,7 @@ export async function executeMatchRunFromInput(runId: string, mode?: string): Pr
 
     markDiscordRunning();
     await persistRunResults(runId, results, notifyDiscordForScore);
-    markAllDone(scoreByJobKey, errorByJobKey);
+    markAllDone(scoreByJobKey, errorByJobKey, ruledOut);
 
     await writeManifest({ ...manifest, status: "completed", finished_at: new Date().toISOString(),
       matched_count: matchedCount, failed_count: results.length - matchedCount });
@@ -492,29 +497,6 @@ export async function executeMatchRunFromInput(runId: string, mode?: string): Pr
   } finally {
     activeRunIds.delete(runId);
     activeRunProcesses.delete(runId);
-  }
-}
-
-/**
- * Run embed_retrieve.py against the already-written batch JSONL to get the
- * top-K job keys closest to the user's target roles.
- * Returns a Set of "provider|source_key|job_id" keys, or null on any failure
- * (caller falls through with no filtering).
- */
-async function embedRetrieveFilter(inputJsonlPath: string, topK: number): Promise<Set<string> | null> {
-  const retrieveScript = join(MATCHER_DIR, "embed_retrieve.py");
-  const profileDir = PROFILE_DIR;
-  try {
-    const stdout = await runCommand(
-      PYTHON_BIN,
-      [retrieveScript, "--jobs-jsonl", inputJsonlPath, "--top-k", String(topK), "--profile-dir", profileDir],
-      { logStdout: false, logStderr: false }
-    );
-    const keys = stdout.split("\n").map((l) => l.trim()).filter((l) => l.includes("|"));
-    if (keys.length === 0) return null;
-    return new Set(keys);
-  } catch {
-    return null;
   }
 }
 
@@ -619,30 +601,6 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
     const preparedManifest = await writeBatchInput(runId, jobs, runningManifest);
     await writeManifest(preparedManifest);
 
-    // Embedding retrieve: re-rank and trim the written JSONL to top-K by semantic
-    // similarity to the user's target roles. No-op if ONNX model is absent.
-    if (jobs.length > 1) {
-      const TOP_K = parseInt(process.env.EMBED_RETRIEVE_TOP_K ?? "30", 10);
-      if (TOP_K < jobs.length) {
-        const allowed = await embedRetrieveFilter(matchRunInputPath(runId), TOP_K);
-        if (allowed !== null) {
-          console.log(`[match-run ${runId}] embed retrieve: ${allowed.size}/${jobs.length} jobs kept (top-${TOP_K})`);
-          // Rewrite the input JSONL keeping only the retrieved job keys
-          const { readFile, writeFile: wf } = await import("node:fs/promises");
-          const lines = (await readFile(matchRunInputPath(runId), "utf8"))
-            .split("\n")
-            .filter((l) => {
-              if (!l.trim()) return false;
-              try {
-                const j = JSON.parse(l) as { provider?: string; source_key?: string; job_id?: string };
-                return allowed.has(`${j.provider}|${j.source_key}|${j.job_id}`);
-              } catch { return false; }
-            });
-          await wf(matchRunInputPath(runId), lines.join("\n") + "\n", "utf8");
-        }
-      }
-    }
-
     const isEnsemble = effectiveMode === "claude-ensemble";
     const script = isEnsemble
       ? join(MATCHER_DIR, "ensemble_runner.py")
@@ -675,10 +633,12 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
     const matchedCount = results.filter((row) => row.status === "ok").length;
     const failedCount = results.length - matchedCount;
     const errorByJobKey = rowErrors(results);
-    if (results.length > 0 && matchedCount === 0 && failedCount === results.length) {
+    const ruledOut = ruledOutKeys(results);
+    const modelSucceeded = matchedCount > ruledOut.size;
+    if (failedCount > 0 && !modelSucceeded) {
       throw new Error([...new Set(errorByJobKey.values())].join(" | "));
     }
-    recordRunOutcome(matchedCount > 0, errorByJobKey.values());
+    recordRunOutcome(modelSucceeded, errorByJobKey.values());
 
     const scoreByJobKey = new Map<string, number>();
     for (const row of results) {
@@ -691,7 +651,7 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
 
     await markAllDone("discord", { status: "running", started_at: new Date().toISOString() });
     await persistRunResults(runId, results, notifyDiscordForScore);
-    await Promise.all(queueItems.map((qi) => upsertQueueItem(finishedItem(qi, scoreByJobKey, errorByJobKey))));
+    await Promise.all(queueItems.map((qi) => upsertQueueItem(finishedItem(qi, scoreByJobKey, errorByJobKey, ruledOut))));
 
     await writeManifest({
       ...preparedManifest,
@@ -760,6 +720,11 @@ function buildSubtasks(mode: string): QueueSubtask[] {
   ];
 }
 
+/** Jobs the matcher ruled out by their location: no model was called, so they say nothing about the models. */
+function ruledOutKeys(results: Array<Record<string, unknown>>): Set<string> {
+  return new Set(results.filter((row) => row.ruled_out_by_location).map((row) => `${row.provider}|${row.source_key}|${row.job_id}`));
+}
+
 /** Error of each row the matcher could not score, by job key. */
 function rowErrors(results: Array<Record<string, unknown>>): Map<string, string> {
   const errors = new Map<string, string>();
@@ -775,7 +740,7 @@ function rowErrors(results: Array<Record<string, unknown>>): Map<string, string>
  * Queue item once its run is over. A job that failed while others of the same run succeeded
  * is not retried automatically: a retry would score the whole run again.
  */
-function finishedItem(item: QueueItem, scores: Map<string, number>, errors: Map<string, string>): QueueItem {
+function finishedItem(item: QueueItem, scores: Map<string, number>, errors: Map<string, string>, ruledOut: Set<string>): QueueItem {
   const finished_at = new Date().toISOString();
   const score = scores.get(item.job_key);
   const error = errors.get(item.job_key)
@@ -785,7 +750,7 @@ function finishedItem(item: QueueItem, scores: Map<string, number>, errors: Map<
     status: error === undefined ? "done" : "permanent_error",
     error,
     ...(score !== undefined ? { score } : {}),
-    subtasks: item.subtasks.map((s) =>
+    subtasks: item.subtasks.filter((s) => s.id === "discord" || !ruledOut.has(item.job_key)).map((s) =>
       error !== undefined
         ? (s.status === "todo" || s.status === "running" ? { ...s, status: "error" as QueueTaskStatus, finished_at } : s)
         : (s.id === "discord" ? { ...s, status: "done" as QueueTaskStatus, finished_at } : s),

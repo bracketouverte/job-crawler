@@ -126,6 +126,7 @@ export type ParsedJobPost = {
   nice_to_have_requirements?: string[];
   technical_tools_mentioned?: string[];
   full_text?: string | null;
+  applicant_location?: string | null;
   url?: string | null;
   provider?: string | null;
 };

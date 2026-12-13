@@ -11,7 +11,6 @@ import requests
 try:
     from matching_intelligence import (
         build_match_context,
-        build_candidate_model,
         build_match_context_from_profile_data,
         build_profile_text,
         foreign_location,
@@ -24,7 +23,6 @@ try:
 except ImportError:  # pragma: no cover - package import path
     from .matching_intelligence import (
         build_match_context,
-        build_candidate_model,
         build_match_context_from_profile_data,
         build_profile_text,
         foreign_location,
@@ -530,12 +528,14 @@ def _process_one_job(idx, line, profile_text, profile_data, pipeline_tag, cache_
         log(f"[ensemble-batch] {job_label} | empty jd_text")
         return idx, None, "empty"
 
-    reason = foreign_location(job.get("location"), build_candidate_model(profile_data)) if profile_data else None
+    reason = foreign_location(
+        [job.get("location"), job.get("catalog_location"), job.get("applicant_location")], (profile_data or {}).get("profile.yml", ""))
     if reason:
         log(f"[ensemble-batch] {job_label} | skipped, no model called | {reason}")
         return idx, {
             "provider": provider, "source_key": source_key, "job_id": job_id, "title": title,
-            "status": "ok", "elapsed": 0, "analysis": _location_rejection(reason, pipeline_tag),
+            "status": "ok", "elapsed": 0, "ruled_out_by_location": True,
+            "analysis": _location_rejection(reason, pipeline_tag),
         }, "ok"
 
     log(f"[ensemble-batch] {job_label} | start | jd_chars={len(jd_text)}")

@@ -22,8 +22,8 @@ class ParserTest(unittest.TestCase):
         _, called = self.greenhouse(KNOWN, url="https://job-boards.greenhouse.io/acme/jobs/42")
         self.assertIn("/boards/acme/jobs/42", called)
 
-    def test_full_text_only_when_a_section_is_missing(self):
-        self.assertIsNone(self.greenhouse(KNOWN, "greenhouse", "acme", "42")[0]["full_text"])
+    def test_full_text_is_always_kept(self):
+        self.assertTrue(self.greenhouse(KNOWN, "greenhouse", "acme", "42")[0]["full_text"])
         self.assertIn("5 years in product", self.greenhouse(UNKNOWN, "greenhouse", "acme", "42")[0]["full_text"])
 
     def test_lever_lists_reach_the_full_text(self):

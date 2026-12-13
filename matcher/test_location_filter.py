@@ -7,22 +7,34 @@ from unittest.mock import patch
 import ensemble_runner
 from matching_intelligence import foreign_location
 
-US = {"countries": ["US"], "regions": ["FL"]}
-PROFILE = {"profile.yml": "candidate:\n  location: Miami, FL\nlocation:\n  country: United States\n  city: Miami, FL\n"}
+PROFILE = {"profile.yml": "candidate:\n  location: Miami, FL\nlocation:\n  country: United States\n  city: Miami, FL\n  visa_status: Canada PR\n"}
 
 
 class ForeignLocationTest(unittest.TestCase):
+    def check(self, *locations, profile=PROFILE["profile.yml"]):
+        return foreign_location(list(locations), profile)
+
     def test_other_country_is_ruled_out(self):
-        for location in ("United Kingdom - Remote", "Remote Canada", "Remote - India", "Remote - Europe", "Poland - Remote"):
-            self.assertIsNotNone(foreign_location(location, US), location)
+        for location in ("United Kingdom - Remote", "Remote Canada", "Remote - India", "Remote - Europe", "Canada (Remote)", "Remote, Colombia",
+                         "Berlin, Germany; Dublin, Ireland", "London, England - United Kingdom", "Germany, Canada or the U.K."):
+            self.assertIsNotNone(self.check(location), location)
 
     def test_any_doubt_goes_to_the_models(self):
         for location in ("", None, "Remote", "Remote - US or EU", "Remote - Americas, Remote EU", "Anywhere; Europe", "Miami, FL; London, UK",
-                         "New York or Remote (Canada)", "Remote, Colombia", "Remote - Global (Germany)"):
-            self.assertIsNone(foreign_location(location, US), location)
+                         "New York or Remote (Canada)", "Remote – New England", "Boston or London, UK", "Boston, London, UK", "U.S. / Canada",
+                         "U.S./Canada", "United States, Canada", "Canada, United States", "Canada; Remote", "Georgia", "Toronto, ON, CA",
+                         "North America, Europe", "Texas, Mexico", "Mexico City / Remote", "Canada, Boston", "USA, UK", "US-Remote, Canada"):
+            self.assertIsNone(self.check(location), location)
 
-    def test_unknown_home_country_rules_nothing_out(self):
-        self.assertIsNone(foreign_location("Remote Canada", {"countries": []}))
+    def test_every_known_location_must_agree(self):
+        self.assertIsNotNone(self.check("Toronto, Canada", "Remote Canada", None))
+        self.assertIsNone(self.check("Toronto, Canada", "Remote - US or Canada"))
+        self.assertIsNone(self.check("Toronto, Canada", None, "United States"))
+
+    def test_unclear_profile_rules_nothing_out(self):
+        for profile in ("", "candidate: Mike", "location: Miami", "location: {country: Atlantis}", "location: [US]", ": bad: yaml:",
+                        "candidate: {location: Paris France}\nlocation: {country: United States}", "candidate:\n  location: Miami, FL"):
+            self.assertIsNone(self.check("Remote Canada", profile=profile), profile)
 
 
 class BatchTest(unittest.TestCase):
@@ -35,7 +47,7 @@ class BatchTest(unittest.TestCase):
             ensemble_runner.process_batch(source, results, "", PROFILE, "claude-ensemble")
             rows = [json.loads(line) for line in results.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(models.call_count, 1)
-        self.assertEqual((rows[0]["status"], rows[0]["analysis"]["score_5"], rows[0]["analysis"]["verdict"]), ("ok", 1.0, "no"))
+        self.assertEqual((rows[0]["ruled_out_by_location"], rows[0]["analysis"]["score_5"], rows[0]["analysis"]["verdict"]), (True, 1.0, "no"))
         self.assertEqual(rows[1]["status"], "error")
 
 
