@@ -1,4 +1,4 @@
-import { compactObjectStrings, firstString, joinStrings } from "../normalizers.js";
+import { compactObjectStrings, firstString, joinStrings, requireList } from "../normalizers.js";
 import { CrawlContext, NormalizedJob, ProviderCrawler, SourceEntry, WorkdaySource } from "../types.js";
 
 type WorkdayResponse = {
@@ -27,18 +27,34 @@ export const workdayCrawler: ProviderCrawler = {
     const workday = source as WorkdaySource;
     const jobs: WorkdayJob[] = [];
 
-    for (let offset = 0; offset < pageLimit * maxPagesPerSource; offset += pageLimit) {
-      const page = await fetchPage(workday, offset, context);
-      const postings = page.jobPostings ?? [];
+    // Only the first page gives the total reliably: many sites answer 0 on the next ones.
+    let total: number | undefined;
+
+    for (let page = 0; page < maxPagesPerSource; page += 1) {
+      let postings: WorkdayJob[];
+      try {
+        const response = await fetchPage(workday, jobs.length, context);
+        postings = requireList<WorkdayJob>(response.jobPostings, "jobPostings");
+        if (page === 0 && typeof response.total === "number") total = response.total;
+      } catch (error) {
+        if (page === 0) throw error;
+        context.markIncomplete(`offset ${jobs.length}: ${error instanceof Error ? error.message : String(error)}`);
+        break;
+      }
       jobs.push(...postings);
 
-      const total = typeof page.total === "number" ? page.total : undefined;
       if (context.maxJobsPerSource !== undefined && jobs.length >= context.maxJobsPerSource) {
+        context.markIncomplete("job limit reached");
         break;
       }
-      if (postings.length < pageLimit || (total !== undefined && offset + postings.length >= total)) {
+      if (total === undefined ? postings.length < pageLimit : postings.length === 0 || jobs.length >= total) {
+        // Some sites announce at most 2000 jobs, whatever they have
+        if (total !== undefined && (jobs.length < total || total === 2000)) {
+          context.markIncomplete(`${jobs.length} jobs read, ${total} announced`);
+        }
         break;
       }
+      if (page === maxPagesPerSource - 1) context.markIncomplete("page limit reached");
     }
 
     const key = `${workday.tenant}/${workday.shard}/${workday.site}`;

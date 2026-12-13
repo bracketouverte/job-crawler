@@ -95,6 +95,8 @@ export type CrawlContext = {
   maxJobsPerSource?: number;
   urlTemplate?: string;
   jobIdTemplate?: string;
+  /** Call when the returned jobs are not the whole list: the missing ones then stay in the catalog. */
+  markIncomplete: (reason: string) => void;
 };
 
 export type ProviderCrawler = {

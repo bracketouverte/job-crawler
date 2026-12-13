@@ -15,6 +15,9 @@ export const icimsProvider: ProviderCrawler = {
     }
     const sitemapUrl = `https://careers-${slug}.icims.com/sitemap.xml`;
     const xml = await context.http.getText(sitemapUrl);
+    if (!/<urlset\b/.test(xml)) {
+      throw new Error("Unexpected answer: not a list of pages");
+    }
     return parseIcimsSitemap(slug, xml, context.fetchedAt());
   }
 };

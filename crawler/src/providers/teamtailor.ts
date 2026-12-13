@@ -35,6 +35,9 @@ export const teamtailorCrawler: ProviderCrawler = {
     const { identifier } = source as IdentifierSource;
     const xml = await context.http.getText(`https://${identifier}.teamtailor.com/jobs.rss`);
     const document = parser.parse(xml) as RssDocument;
+    if (document.rss?.channel === undefined) {
+      throw new Error("Unexpected answer: not an RSS feed");
+    }
     const items = normalizeArray(document.rss?.channel?.item);
     return items.map((item) => normalizeTeamtailorJob(identifier, item, context.fetchedAt()));
   }

@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { Provider, providers, SourceEntry, SourceFile } from "./types.js";
+import { Provider, providers, SourceEntry, SourceFile, IdentifierSource } from "./types.js";
 
 const providerSet = new Set<string>(providers);
 
@@ -57,6 +57,13 @@ export async function loadSourceFile(sourcesDir: string, provider: Provider): Pr
 
   for (const [index, source] of parsed.companies.entries()) {
     validateSource(provider, source, `${file} companies[${index}]`);
+  }
+
+  if (provider === "icims") {
+    // The same site is listed twice, as "acme" and "careers-acme". Its jobs are stored under "acme".
+    const slugs = new Set((parsed.companies as IdentifierSource[]).map((source) => source.identifier.replace(/^careers-/, "").replace(/^-/, "")));
+    slugs.delete("");
+    parsed.companies = [...slugs].map((identifier) => ({ identifier }));
   }
 
   return parsed as SourceFile;

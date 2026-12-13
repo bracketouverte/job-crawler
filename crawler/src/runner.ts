@@ -117,6 +117,7 @@ export async function runCrawler(options: RunOptions): Promise<CrawlReport> {
       }
 
       try {
+        let complete = true;
         const jobs = await providerLimiters[item.provider].run(async () => {
           const fetchedAt = new Date().toISOString();
           return crawler.crawl(item.source, {
@@ -124,12 +125,16 @@ export async function runCrawler(options: RunOptions): Promise<CrawlReport> {
             fetchedAt: () => fetchedAt,
             maxJobsPerSource: options.maxJobsPerSource,
             urlTemplate: item.urlTemplate,
-            jobIdTemplate: item.jobIdTemplate
+            jobIdTemplate: item.jobIdTemplate,
+            markIncomplete: (reason) => {
+              complete = false;
+              console.error(JSON.stringify({ event: "incomplete", provider: item.provider, source_key: key, reason }));
+            }
           });
         });
         if (catalogStore !== undefined) {
           catalogStore.recordJobs(jobs, startedAt);
-          if (options.maxJobsPerSource === undefined) {
+          if (complete) {
             catalogStore.removeMissingJobs(item.provider, key, startedAt);
           }
         }

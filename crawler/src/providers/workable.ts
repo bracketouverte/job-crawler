@@ -1,4 +1,4 @@
-import { firstString, joinStrings } from "../normalizers.js";
+import { firstString, joinStrings, requireList } from "../normalizers.js";
 import { CrawlContext, IdentifierSource, NormalizedJob, ProviderCrawler, SourceEntry } from "../types.js";
 
 type WorkableResponse = {
@@ -37,7 +37,7 @@ export const workableCrawler: ProviderCrawler = {
     const { identifier } = source as IdentifierSource;
     const url = `https://apply.workable.com/api/v1/widget/accounts/${encodeURIComponent(identifier)}`;
     const response = await context.http.getJson<WorkableResponse>(url);
-    return (response.jobs ?? []).map((job) => normalizeWorkableJob(identifier, job, context.fetchedAt()));
+    return requireList<WorkableJob>(response.jobs, "jobs").map((job) => normalizeWorkableJob(identifier, job, context.fetchedAt()));
   }
 };
 

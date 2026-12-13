@@ -1,4 +1,4 @@
-import { firstString } from "../normalizers.js";
+import { firstString, requireList } from "../normalizers.js";
 import { CrawlContext, IdentifierSource, NormalizedJob, ProviderCrawler, SourceEntry } from "../types.js";
 
 type BambooResponse = {
@@ -23,7 +23,7 @@ export const bamboohrCrawler: ProviderCrawler = {
     const response = await context.http.getJson<BambooResponse | BambooJob[]>(url, {
       headers: { Accept: "application/json" }
     });
-    const jobs = Array.isArray(response) ? response : response.result ?? [];
+    const jobs = requireList<BambooJob>(Array.isArray(response) ? response : response.result, "result");
     return jobs.map((job) => normalizeBambooJob(identifier, job, context.fetchedAt()));
   }
 };

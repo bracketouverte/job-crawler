@@ -1,4 +1,4 @@
-import { firstString, joinStrings } from "../normalizers.js";
+import { firstString, joinStrings, requireList } from "../normalizers.js";
 import { CrawlContext, IdentifierSource, NormalizedJob, ProviderCrawler, SourceEntry } from "../types.js";
 
 type GreenhouseResponse = {
@@ -29,7 +29,7 @@ export const greenhouseCrawler: ProviderCrawler = {
     const { identifier } = source as IdentifierSource;
     const url = `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(identifier)}/jobs?content=true`;
     const response = await context.http.getJson<GreenhouseResponse>(url);
-    return (response.jobs ?? []).map((job) => normalizeGreenhouseJob(identifier, job, context.fetchedAt()));
+    return requireList<GreenhouseJob>(response.jobs, "jobs").map((job) => normalizeGreenhouseJob(identifier, job, context.fetchedAt()));
   }
 };
 

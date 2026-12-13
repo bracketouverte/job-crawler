@@ -1,4 +1,4 @@
-import { firstString, joinStrings } from "../normalizers.js";
+import { firstString, joinStrings, requireList } from "../normalizers.js";
 import { CrawlContext, IdentifierSource, NormalizedJob, ProviderCrawler, SourceEntry } from "../types.js";
 
 type SmartRecruitersResponse = {
@@ -70,19 +70,31 @@ export async function fetchSmartRecruitersJobs(
 
   while (true) {
     const url = withPaging(renderTemplate(urlTemplate, { identifier }), offset, pageSize);
-    const response = await context.http.getJson<SmartRecruitersResponse | SmartRecruitersJob[]>(url);
+    let response: SmartRecruitersResponse | SmartRecruitersJob[];
+    try {
+      response = await context.http.getJson<SmartRecruitersResponse | SmartRecruitersJob[]>(url);
+    } catch (error) {
+      if (offset === 0) throw error;
+      context.markIncomplete(`offset ${offset}: ${error instanceof Error ? error.message : String(error)}`);
+      return jobs;
+    }
     const page = extractJobs(response);
     jobs.push(...page);
 
     if (context.maxJobsPerSource !== undefined && jobs.length >= context.maxJobsPerSource) {
+      context.markIncomplete("job limit reached");
       return jobs.slice(0, context.maxJobsPerSource);
     }
 
     if (!shouldFetchNextPage(response, page.length, offset, pageSize)) {
       return jobs;
     }
+    if (page.length === 0) {
+      context.markIncomplete(`empty page at offset ${offset}`);
+      return jobs;
+    }
 
-    offset += pageSize;
+    offset += page.length;
   }
 }
 
@@ -118,7 +130,7 @@ function extractJobs(response: SmartRecruitersResponse | SmartRecruitersJob[]): 
     return response;
   }
 
-  return response.content ?? response.jobs ?? response.postings ?? [];
+  return requireList<SmartRecruitersJob>(response.content ?? response.jobs ?? response.postings, "content");
 }
 
 function shouldFetchNextPage(

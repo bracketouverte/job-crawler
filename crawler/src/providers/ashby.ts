@@ -1,4 +1,4 @@
-import { firstString } from "../normalizers.js";
+import { firstString, requireList } from "../normalizers.js";
 import { CrawlContext, IdentifierSource, NormalizedJob, ProviderCrawler, SourceEntry } from "../types.js";
 
 type AshbyResponse = {
@@ -25,7 +25,7 @@ export const ashbyCrawler: ProviderCrawler = {
       `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(identifier)}`
     );
 
-    const jobs = response.jobs ?? [];
+    const jobs = requireList<AshbyJob>(response.jobs, "jobs");
     return jobs.map((job) => normalizeAshbyJob(identifier, job, context.fetchedAt()));
   }
 };

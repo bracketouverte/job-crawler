@@ -1,4 +1,4 @@
-import { firstString, joinStrings } from "../normalizers.js";
+import { firstString, joinStrings, requireList } from "../normalizers.js";
 import { CrawlContext, IdentifierSource, NormalizedJob, ProviderCrawler, SourceEntry } from "../types.js";
 
 type LeverJob = {
@@ -22,7 +22,7 @@ export const leverCrawler: ProviderCrawler = {
   async crawl(source: SourceEntry, context: CrawlContext): Promise<NormalizedJob[]> {
     const { identifier } = source as IdentifierSource;
     const url = `https://api.lever.co/v0/postings/${encodeURIComponent(identifier)}?mode=json`;
-    const jobs = await context.http.getJson<LeverJob[]>(url);
+    const jobs = requireList<LeverJob>(await context.http.getJson(url), "postings");
     return jobs.map((job) => normalizeLeverJob(identifier, job, context.fetchedAt()));
   }
 };

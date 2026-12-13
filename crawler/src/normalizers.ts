@@ -16,6 +16,14 @@ export function canonicalizeEmploymentType(raw: string | null): EmploymentTypeCa
   return null;
 }
 
+/** The list a source must return. Anything else (error body, blocking page) is a failure, not an empty list. */
+export function requireList<T>(value: unknown, what: string): T[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`Unexpected answer: no ${what} list`);
+  }
+  return value as T[];
+}
+
 export type SkillTier = "intern" | "entry" | "mid" | "senior";
 
 export function classifyTier(title: string | null): SkillTier {
