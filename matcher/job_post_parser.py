@@ -20,6 +20,7 @@ except ImportError:  # pragma: no cover - package import path
     from .matching_intelligence import extract_tools
 
 DEFAULT_TIMEOUT = (10, 60)
+MAX_FULL_TEXT_CHARS = 15000
 
 RESPONSIBILITY_KEYWORDS_RAW = {
     "responsibilities",
@@ -405,7 +406,10 @@ def extract_concepts(title, *blocks, limit=10):
 
 def build_result(url, provider, title, posted_datetime, location, compensation, workplace_type, employment_type, responsibilities, requirements_summary, concept_text, nice_to_have_requirements=None):
     nice_to_have_requirements = nice_to_have_requirements or []
+    # Headings vary too much to recognise them all. When a section is missing, pass the whole text on.
+    sections_found = bool(responsibilities and requirements_summary)
     return {
+        "full_text": None if sections_found else (str(concept_text or "").strip()[:MAX_FULL_TEXT_CHARS] or None),
         "url": url,
         "provider": provider,
         "title": title,
@@ -503,18 +507,22 @@ def extract_greenhouse_identifiers_from_page_data(url):
     raise ValueError(f"Could not extract Greenhouse identifiers from page-data for URL: {url}")
 
 
-def parse_greenhouse(url):
-    raw_html = None
-    parsed = urlparse(url)
-    is_canonical_greenhouse = "greenhouse.io" in parsed.netloc.lower()
-    if not is_canonical_greenhouse:
-        raw_html = fetch_text(url)
-    try:
-        company, job_id = extract_greenhouse_identifiers(url, raw_html=raw_html)
-    except Exception:
-        if not raw_html:
-            raise
-        company, job_id = extract_greenhouse_identifiers_from_page_data(url)
+def parse_greenhouse(url, source_key=None, job_id=None):
+    if source_key and job_id:
+        # The catalog already knows the board: no need to guess it from the company's own site.
+        company = source_key
+    else:
+        raw_html = None
+        parsed = urlparse(url)
+        is_canonical_greenhouse = "greenhouse.io" in parsed.netloc.lower()
+        if not is_canonical_greenhouse:
+            raw_html = fetch_text(url)
+        try:
+            company, job_id = extract_greenhouse_identifiers(url, raw_html=raw_html)
+        except Exception:
+            if not raw_html:
+                raise
+            company, job_id = extract_greenhouse_identifiers_from_page_data(url)
 
     payload = fetch_json(f"https://boards-api.greenhouse.io/v1/boards/{company}/jobs/{job_id}?content=true")
     content = html.unescape(html.unescape(payload.get("content", "")))
@@ -586,6 +594,12 @@ def parse_lever(url):
             job.get("additionalPlain"),
         ) if part
     )
+    if not description_text.strip():  # some boards only fill the HTML version
+        description_text = "\n".join(html_to_lines(str(job.get("description") or "")))
+    lists_text = "\n\n".join(
+        "\n".join([str(section.get("text", "")), *html_to_lines(str(section.get("content", "")))])
+        for section in job.get("lists") or []
+    )
     categories = job.get("categories") or {}
     workplace_type = job.get("workplaceType")
 
@@ -601,7 +615,7 @@ def parse_lever(url):
         responsibilities=responsibilities,
         requirements_summary=requirements,
         nice_to_have_requirements=nice_to_have,
-        concept_text=description_text,
+        concept_text="\n\n".join(part for part in (description_text, lists_text) if part),
     )
 
 
@@ -796,7 +810,9 @@ def to_jsonld(record: dict, target_role: str = "") -> str:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
-def parse_url(url):
+def parse_url(url, provider=None, source_key=None, job_id=None):
+    if provider == "greenhouse":
+        return parse_greenhouse(url, source_key, job_id)
     try:
         provider = detect_provider(url)
     except ValueError:
@@ -813,12 +829,15 @@ def parse_url(url):
 def main():
     parser = argparse.ArgumentParser(description="Extract structured job-post data from a URL")
     parser.add_argument("--url", required=True, help="Job posting URL")
+    parser.add_argument("--provider", help="Provider recorded in the catalog")
+    parser.add_argument("--source-key", help="Source key recorded in the catalog")
+    parser.add_argument("--job-id", help="Job id recorded in the catalog")
     parser.add_argument("-o", "--output", help="Optional JSON output path")
     parser.add_argument("--pretty", action="store_true", help="Pretty-print JSON")
     args = parser.parse_args()
 
     try:
-        result = parse_url(args.url)
+        result = parse_url(args.url, args.provider, args.source_key, args.job_id)
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)

@@ -169,8 +169,14 @@ export async function appendMatchRunLog(runId: string, message: string, stream: 
   await appendFile(matchRunLogPath(runId), `${rendered}\n`, "utf8");
 }
 
-export async function parseJobPost(url: string): Promise<ParsedJobPost> {
-  const stdout = await runCommand(PYTHON_BIN, [join(MATCHER_DIR, "job_post_parser.py"), "--url", url], {
+export async function parseJobPost(job: JobRow): Promise<ParsedJobPost> {
+  const stdout = await runCommand(PYTHON_BIN, [
+    join(MATCHER_DIR, "job_post_parser.py"),
+    `--url=${job.job_url}`,
+    `--provider=${job.provider}`,
+    `--source-key=${job.source_key}`,
+    `--job-id=${job.job_id}`,
+  ], {
     env: process.env,
     logStdout: false,
   });
@@ -241,6 +247,9 @@ export function buildJdText(parsed: ParsedJobPost, job: JobRow): string {
   if (niceToHave.length > 0) {
     sections.push(`Nice-to-have:\n${niceToHave.map((item) => `- ${item}`).join("\n")}`);
   }
+  if (parsed.full_text) {
+    sections.push(`Job description:\n${parsed.full_text}`);
+  }
 
   return sections.join("\n\n");
 }
@@ -263,7 +272,10 @@ export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: M
         const jobLabel = `${companyName(job)} | ${job.title ?? job.job_id}`;
         active++;
 
-        const cachedParsed = job.parsed_jd ? (() => { try { return JSON.parse(job.parsed_jd) as ParsedJobPost; } catch { return null; } })() : null;
+        const storedParsed = job.parsed_jd ? (() => { try { return JSON.parse(job.parsed_jd) as ParsedJobPost; } catch { return null; } })() : null;
+        // Ads stored before full_text existed may lack a section: read those again.
+        const complete = storedParsed && (storedParsed.full_text || (storedParsed.responsibilities?.length && storedParsed.requirements_summary?.length));
+        const cachedParsed = complete ? storedParsed : null;
 
         const task: Promise<void> = cachedParsed
           ? appendMatchRunLog(runId, `[parse] ${jobLabel} | cached`).then(() => {
@@ -271,7 +283,7 @@ export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: M
             })
           : job.job_url
           ? appendMatchRunLog(runId, `[parse] ${jobLabel} | start | url=${job.job_url}`)
-              .then(() => parseJobPost(job.job_url!))
+              .then(() => parseJobPost(job))
               .then(async (parsed) => {
                 await appendMatchRunLog(
                   runId,
