@@ -162,6 +162,8 @@ export function isRealCompensation(value: unknown): boolean {
   if (!text) return false;
   if (/^(req|r|jr|job)[-_]?\d+[a-z0-9-]*$/i.test(text)) return false;
   if (/^\/?job\//i.test(text)) return false;
+  // The crawler's own format: "USD 125000 - 141000 per year"
+  if (/^[A-Z]{3} \d{4,}/.test(text)) return true;
   if (!/(salary|compensation|base pay|pay range|ote|equity|bonus|hour|annual|year|yr|[$€£]|\b\d{2,3}\s?k\b|\b\d{2,3}[,\s]\d{3}\b)/i.test(text)) {
     return false;
   }

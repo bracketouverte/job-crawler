@@ -1821,6 +1821,8 @@
     if (!text) return false;
     if (/^(req|r|jr|job)[-_]?\d+[a-z0-9-]*$/i.test(text)) return false;
     if (/^\/?job\//i.test(text)) return false;
+    // The crawler's own format: "USD 125000 - 141000 per year"
+    if (/^[A-Z]{3} \d{4,}/.test(text)) return true;
     if (!/(salary|compensation|base pay|pay range|ote|equity|bonus|hour|annual|year|yr|[$€£]|\b\d{2,3}\s?k\b|\b\d{2,3}[,\s]\d{3}\b)/i.test(text)) return false;
     return /[$€£]\s?\d|\b\d{2,3}\s?k\b|\b\d{2,3}[,\s]\d{3}\b|\b\d+\s?-\s?\d+\b/i.test(text);
   }
@@ -1829,12 +1831,12 @@
     if (!isRealCompensation(compensation)) return null;
     
     // Detect currency symbol
-    const currencyMatch = compensation.match(/[$€£]/);
+    const currencyMatch = compensation.match(/[$€£]/) || compensation.match(/^[A-Z]{3}(?= \d)/);
     const currency = currencyMatch ? currencyMatch[0] : '';
     
     // Extract all numbers (handle formats like $100,000 €90 000 £80k etc.)
     const numbers = [];
-    const matches = compensation.match(/[$€£]?\s*(\d{1,3}(?:[,\s]\d{3})*|\d+)(?:[kK])?/g) || [];
+    const matches = compensation.match(/[$€£]?\s*(\d{1,3}(?:[,\s]\d{3})+(?!\d)|\d+)(?:[kK])?/g) || [];
     
     for (const match of matches) {
       // Remove currency symbols, spaces, and commas; convert k/K suffix
