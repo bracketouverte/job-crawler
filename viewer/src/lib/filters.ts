@@ -43,6 +43,10 @@ function isSimpleFtsQuery(tokens: TitleTokenGroup[]): boolean {
   return tokens.length > 0 && tokens.every((t) => t.terms.length === 1 && !t.exclude);
 }
 
+// Read when searching, never stored: a job counts as remote as soon as the crawl saves it, and stops when
+// its ad changes. Some providers give the work mode apart from the place; the crawler keeps it in "office".
+const IS_REMOTE = "LOWER(location) LIKE '%remote%' OR LOWER(location) LIKE '%anywhere%' OR LOWER(office) = 'remote'";
+
 export function addJobFilterConditions(
   filters: {
     title?: string | number | null;
@@ -105,8 +109,8 @@ export function addJobFilterConditions(
     const locTerms = myLocation ? myLocation.split(/[,]+/).map((l) => l.trim()).filter(Boolean) : [];
     const locClauses = locTerms.map(() => "LOWER(location) LIKE ?");
     if (includeRemote) {
-      // (location matches myLocation) OR is_remote
-      const parts = [...locClauses, "is_remote = 1"];
+      // (location matches myLocation) OR remote
+      const parts = [...locClauses, IS_REMOTE];
       conditions.push(`(${parts.join(" OR ")})`);
       for (const l of locTerms) params.push(`%${l.toLowerCase()}%`);
     } else {

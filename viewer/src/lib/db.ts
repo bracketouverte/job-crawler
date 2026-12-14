@@ -112,24 +112,12 @@ db.exec(`
   WHERE employment_type_canonical IS NULL AND employment_type IS NOT NULL
 `);
 
-// Add is_remote column and backfill from location text (idempotent)
-try {
-  db.exec(`ALTER TABLE catalog_jobs ADD COLUMN is_remote INTEGER NOT NULL DEFAULT 0`);
-} catch {
-  // column already exists
-}
-db.exec(`
-  UPDATE catalog_jobs SET is_remote = 1
-  WHERE is_remote = 0
-    AND (LOWER(location) LIKE '%remote%' OR LOWER(location) LIKE '%anywhere%')
-`);
-
 // Add lat/lon columns for geolocation (populated by crawler, idempotent)
 try { db.exec(`ALTER TABLE catalog_jobs ADD COLUMN lat REAL DEFAULT NULL`); } catch { /* exists */ }
 try { db.exec(`ALTER TABLE catalog_jobs ADD COLUMN lon REAL DEFAULT NULL`); } catch { /* exists */ }
 
 export const selectJobStatement = db.prepare(
-  `SELECT provider, source_key, job_id, title, location, employment_type,
+  `SELECT provider, source_key, job_id, title, location, office, employment_type,
           compensation, department, job_url, updated_at, posted_at, first_seen_at, last_seen_at, parsed_jd
    FROM catalog_jobs
    WHERE provider = ? AND source_key = ? AND job_id = ?`,

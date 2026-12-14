@@ -161,14 +161,11 @@
     const raw = String(job.location || '').trim();
     if (!raw) return '';
     // Split on comma or em/en-dash separators
-    const parts = raw.split(/,|\s[–—-]\s/).map(s => s.trim()).filter(Boolean);
+    // The mode is shown next to the label: a part that only names it adds nothing
+    const WORK_MODES = /^(remote|hybrid|on-?site|in.?office)$/i;
+    const parts = raw.split(/,|\s[–—-]\s/).map(s => s.trim()).filter(p => p && !WORK_MODES.test(p));
     if (parts.length === 0) return '';
-    if (mode === 'Remote') {
-      // If every part is just a work-mode keyword, the location adds nothing
-      const WORK_MODES = /^(remote|hybrid|on-?site|in.?office)$/i;
-      const geo = parts.filter(p => !WORK_MODES.test(p));
-      return geo.length > 0 ? geo[geo.length - 1] : '';
-    }
+    if (mode === 'Remote') return parts[parts.length - 1];
     if (parts.length === 1) return parts[0];
     return `${parts[0]}, ${parts[parts.length - 1]}`;
   }
@@ -176,10 +173,13 @@
   function workMode(job, analysis) {
     const rp = String(analysis?.role_summary?.remote_policy || '').toLowerCase();
     const loc = String(job.location || '').toLowerCase();
-    const v = `${rp} ${loc}`;
-    if (v.includes('hybrid')) return 'Hybrid';
-    if (v.includes('remote')) return 'Remote';
-    if (v.includes('on-site') || v.includes('onsite') || v.includes('in office')) return 'On-site';
+    // Some providers give the work mode apart from the place, in "office"; elsewhere it names real offices.
+    const office = /^(remote|hybrid|on-?site)$/i.exec(String(job.office || '').trim())?.[0].toLowerCase() ?? '';
+    for (const v of [`${rp} ${loc}`, office]) {
+      if (v.includes('hybrid')) return 'Hybrid';
+      if (v.includes('remote')) return 'Remote';
+      if (v.includes('on-site') || v.includes('onsite') || v.includes('in office')) return 'On-site';
+    }
     return 'Unknown';
   }
   function empType(v) {
