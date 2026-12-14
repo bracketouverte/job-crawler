@@ -50,6 +50,7 @@ import {
   runIdFromItemId,
   parseJobPost,
   persistParsedMetadata,
+  publicationDate,
   fetchCompanyContext,
   hasSections,
   loadJobPost,
@@ -526,7 +527,8 @@ app.get("/api/job-parsed", async (req, res) => {
     return;
   }
   try {
-    res.json(JSON.parse(job.parsed_jd));
+    const parsed = JSON.parse(job.parsed_jd);
+    res.json({ ...parsed, posted_datetime: publicationDate(parsed, job) });
   } catch {
     res.status(500).json({ error: "Corrupted parse cache" });
   }

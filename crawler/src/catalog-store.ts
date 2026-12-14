@@ -170,7 +170,7 @@ export class CatalogStore {
           posted_at: job.posted_at,
           job_url: job.job_url,
           fetched_at: job.fetched_at,
-          first_seen_at: job.posted_at ?? job.fetched_at ?? now,
+          first_seen_at: job.fetched_at ?? now,
           last_seen_at: job.fetched_at ?? now,
           seen_run_id: runId,
           raw_json: "null",
