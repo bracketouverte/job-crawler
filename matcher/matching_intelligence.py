@@ -750,9 +750,11 @@ def _is_foreign(location: str, home: set[str]) -> bool:
             return False
         unknown = [index for index, word in enumerate(words) if word not in _COUNTRY_NAMES]
         # One unknown word is taken for a city when its country follows. "Boston, London, UK" has two.
-        if not words or len(unknown) == len(words) or (unknown and unknown != [0]):
+        # "Singapore, Orchard Road, Singapore": a street or city between twice the same country.
+        framed = len(words) == 3 and words[0] == words[2] and unknown == [1]
+        if not words or len(unknown) == len(words) or (unknown and unknown != [0] and not framed):
             return False
-        if unknown and (words[0] in US_STATE_NAMES or re.search(r"america|anywhere|world|global|international|states", words[0])):
+        if unknown and (words[unknown[0]] in US_STATE_NAMES or re.search(r"america|anywhere|world|global|international|states", words[unknown[0]])):
             return False
     return True
 

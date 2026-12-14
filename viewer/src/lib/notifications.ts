@@ -34,6 +34,10 @@ export async function notifyDiscordForScore(row: Record<string, unknown>, runId:
   if (score === null || score < SCORE_NOTIFY_MIN_SCORE) {
     return false;
   }
+  // A good match in a country closed to the candidate
+  if ((analysis as { application_recommendation?: unknown }).application_recommendation === "do_not_apply") {
+    return false;
+  }
   if (typeof row.provider !== "string" || typeof row.source_key !== "string" || typeof row.job_id !== "string") {
     return false;
   }

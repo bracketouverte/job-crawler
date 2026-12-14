@@ -16,7 +16,8 @@ class ForeignLocationTest(unittest.TestCase):
 
     def test_other_country_is_ruled_out(self):
         for location in ("United Kingdom - Remote", "Remote Canada", "Remote - India", "Remote - Europe", "Canada (Remote)", "Remote, Colombia",
-                         "Berlin, Germany; Dublin, Ireland", "London, England - United Kingdom", "Germany, Canada or the U.K."):
+                         "Berlin, Germany; Dublin, Ireland", "London, England - United Kingdom", "Germany, Canada or the U.K.",
+                         "Singapore, Orchard Road, Singapore"):
             self.assertIsNotNone(self.check(location), location)
 
     def test_any_doubt_goes_to_the_models(self):
@@ -24,7 +25,7 @@ class ForeignLocationTest(unittest.TestCase):
                          "New York or Remote (Canada)", "Remote – New England", "Boston or London, UK", "Boston, London, UK", "U.S. / Canada",
                          "U.S./Canada", "United States, Canada", "Canada, United States", "Canada; Remote", "Georgia", "Toronto, ON, CA",
                          "North America, Europe", "Texas, Mexico", "Mexico City / Remote", "Canada, Boston", "NYC, Remote - Canada", "Remote - Excluding: Canada", "Not Canada", "Remote (non Europe)",
-                         "USA, UK", "US-Remote, Canada"):
+                         "USA, UK", "US-Remote, Canada", "Canada, Texas, Canada", "Canada, Boston, UK"):
             self.assertIsNone(self.check(location), location)
 
     def test_every_known_location_must_agree(self):
