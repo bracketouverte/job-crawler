@@ -1,4 +1,5 @@
 import express from "express";
+import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -18,6 +19,8 @@ import {
   LOGO_DEV_PUBLISHABLE_KEY,
   CRAWLER_PROGRESS_PATH,
   MATCH_RUNS_DIR,
+  PYTHON_BIN,
+  DISCOVER_SCRIPT,
   SCORE_NOTIFY_MIN_SCORE,
   activeRunIds,
   logoDevBrandCache,
@@ -426,6 +429,31 @@ app.post("/api/hidden-jobs", async (req, res) => {
     console.error("/api/hidden-jobs error:", error);
     res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
   }
+});
+
+// The companies behind the links of a career page; with save, they join the crawl lists
+app.post("/api/companies", (req, res) => {
+  const { links, save } = req.body as { links?: unknown; save?: unknown };
+  if (!Array.isArray(links) || links.length > 200 || !links.every((link) => typeof link === "string")) {
+    res.status(400).json({ error: "links must be an array of addresses" });
+    return;
+  }
+  const child = spawn(PYTHON_BIN, [DISCOVER_SCRIPT, "links", ...(save === true ? ["--save"] : [])], { timeout: 30_000 });
+  let out = "";
+  let err = "";
+  child.stdout.on("data", (chunk) => { out += chunk; });
+  child.stderr.on("data", (chunk) => { err += chunk; });
+  child.stdin.on("error", () => undefined); // the script stopped before reading: "close" reports it
+  child.on("error", (error) => { err += error.message; });
+  child.on("close", (code) => {
+    if (code === 0) {
+      res.type("json").send(out);
+      return;
+    }
+    console.error("/api/companies error:", err);
+    res.status(500).json({ error: "The company lists could not be read or changed" });
+  });
+  child.stdin.end(JSON.stringify(links));
 });
 
 app.post("/api/auto-analyzer", (req, res) => {

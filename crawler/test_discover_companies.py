@@ -32,6 +32,10 @@ class DiscoveryTests(unittest.TestCase):
             "apply.workable.com/api/v2/accounts/Acme/jobs/1": ("workable", "Acme"),
             "acme.wd5.myworkdayjobs.com/en-US/External/job/1": ("workday", "acme/wd5/External"),
             "wd5.myworkdaysite.com/recruiting/acme/Jobs": ("workday", "acme/wd5/Jobs"),
+            "boards-api.greenhouse.io/v1/boards/acme/departments": ("greenhouse", "acme"),
+            "api.lever.co/v0/postings/acme?mode=json": ("lever", "acme"),
+            "api.ashbyhq.com/posting-api/job-board/acme": ("ashby", "acme"),
+            "api.lever.co/v0": None,
             "jobs.lever.co/robots.txt": None,
             "jobs.lever.co/%2Fjobs": None,
             "jobs.lever.co": None,
@@ -43,6 +47,28 @@ class DiscoveryTests(unittest.TestCase):
         for url, expected in cases.items():
             with self.subTest(url=url):
                 self.assertEqual(discovery.parse_url("https://" + url), expected)
+
+    def test_links(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "sources").mkdir()
+            (root / "crawler/state").mkdir(parents=True)
+            lever, exclude = root / "sources/lever.json", root / "crawler/state/exclude.jsonl"
+            lever.write_text('{"provider": "lever", "companies": [{"identifier": "Known"}, {"identifier": "closed"}]}')
+            exclude.write_text('{"provider": "lever", "source_key": "closed"}\n{"ats": "ashby", "identifier": "other"}\n')
+            urls = [f"https://jobs.lever.co/{name}" for name in ("known", "closed", "New/1", "new/2")] + ["https://example.com/"]
+            before = lever.read_text()
+
+            def known(save):
+                return {row["company"]: row["known"] for row in discovery.from_links(urls, save, root)}
+
+            self.assertEqual(known(False), {"known": True, "closed": False, "New": False})
+            self.assertEqual(lever.read_text(), before)
+            known(True)
+            self.assertEqual(known(False), {"known": True, "closed": True, "New": True})
+            self.assertEqual(len(json.loads(lever.read_text())["companies"]), 3)
+            self.assertEqual([json.loads(line) for line in exclude.read_text().splitlines()],
+                             [{"ats": "ashby", "identifier": "other"}])
 
     def test_resumes_range_after_503_and_short_reads(self):
         def response(start, end, data):

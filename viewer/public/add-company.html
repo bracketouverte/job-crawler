@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Add a company</title>
+  <link rel="stylesheet" href="feed.css" />
+  <style>
+    .app { max-width: 640px; }
+    section { margin-bottom: 32px; }
+    h2 { font-size: 16px; margin: 0 0 8px; }
+    p, li { line-height: 1.5; }
+    ul { list-style: none; padding: 0; margin: 0; }
+    #companies li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+    #companies strong { overflow-wrap: anywhere; }
+    #companies .note { color: var(--muted); }
+    form { display: flex; gap: 8px; }
+    input { flex: 1; min-width: 0; padding: 8px 12px; font: inherit; border: 1px solid var(--line); border-radius: 8px; }
+    a.queue-btn { text-decoration: none; }
+  </style>
+</head>
+<body>
+<div class="app">
+  <header class="app-header">
+    <h1>Add a company</h1>
+    <a class="queue-btn" href="/">Job feed</a>
+  </header>
+
+  <section aria-live="polite">
+    <p id="message"></p>
+    <ul id="companies"></ul>
+  </section>
+
+  <section>
+    <h2>From any career page</h2>
+    <p>Drag this button to your bookmarks bar, then click it on a company's career page.</p>
+    <p><a class="queue-btn" id="bookmarklet">+ Job feed</a></p>
+  </section>
+
+  <section>
+    <h2>From an address</h2>
+    <form id="form">
+      <input id="address" type="url" required placeholder="https://jobs.lever.co/acme" aria-label="Address of the job board" />
+      <button class="queue-btn">Add</button>
+    </form>
+    <p class="sub">Ashby, BambooHR, Greenhouse, iCIMS, Lever, SmartRecruiters, Teamtailor, Workable or Workday.</p>
+  </section>
+</div>
+<script src="add-company.js"></script>
+</body>
+</html>

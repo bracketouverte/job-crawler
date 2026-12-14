@@ -96,6 +96,10 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo python:3.12-
   --jobs crawler/output/discovery/output/jobs.jsonl
 ```
 
+#### Add one company yourself
+
+In the viewer, **Add a company** gives a button for your bookmarks bar. Clicked on a career page, it finds the job board behind it and adds the company to `sources/`. Its jobs come with the next crawl.
+
 ### 3. Parse a job posting URL
 
 ```bash

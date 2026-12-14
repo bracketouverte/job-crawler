@@ -28,6 +28,13 @@ BOARDS = {
     "jobs.smartrecruiters.com": "smartrecruiters", "careers.smartrecruiters.com": "smartrecruiters",
     "apply.workable.com": "workable",
 }
+# What a career page calls when it shows the jobs on its own site.
+APIS = {
+    "boards-api.greenhouse.io": ("greenhouse", ["v1", "boards"]),
+    "api.lever.co": ("lever", ["v0", "postings"]), "api.eu.lever.co": ("lever", ["v0", "postings"]),
+    "api.ashbyhq.com": ("ashby", ["posting-api", "job-board"]),
+    "api.smartrecruiters.com": ("smartrecruiters", ["v1", "companies"]),
+}
 SUBDOMAINS = ("teamtailor.com", "bamboohr.com", "icims.com")
 PREFIXES = [",".join(reversed(h.split("."))) + ")" for h in BOARDS] + [
     ",".join(reversed(h.split("."))) + "," for h in (*SUBDOMAINS, "myworkdayjobs.com", "myworkdaysite.com")]
@@ -49,6 +56,8 @@ def parse_url(url):
         return None
     path = [unquote(segment) for segment in parts.path.split("/") if segment]
     provider = BOARDS.get(host)
+    if host in APIS and path[:2] == APIS[host][1]:
+        provider, path = APIS[host][0], path[2:]
     if provider and path:
         slug = path[0]
         if provider == "greenhouse" and slug == "embed":
@@ -135,8 +144,10 @@ def atomic_write(path, data):
     try:
         with tmp:
             tmp.write(data)
-        if path.exists():
-            os.chmod(tmp.name, path.stat().st_mode & 0o777)
+        os.chmod(tmp.name, path.stat().st_mode & 0o777 if path.exists() else 0o644)
+        if os.geteuid() == 0:  # from the viewer's container: the file stays the user's
+            owner = (path if path.exists() else path.parent).stat()
+            os.chown(tmp.name, owner.st_uid, owner.st_gid)
         os.replace(tmp.name, path)
     finally:
         Path(tmp.name).unlink(missing_ok=True)
@@ -271,6 +282,40 @@ def add(report, jobs, root=ROOT):
         os.close(directory)
 
 
+def from_links(urls, save, root=ROOT):
+    """The companies behind the links of a page, and whether each is crawled. With save, add the missing ones."""
+    found = {}
+    for url in urls:
+        if company := parse_url(url):
+            provider, slug = company
+            found.setdefault((provider, key(provider, slug)), (slug, url))
+    excluded = exclusions(root)
+    result, reopened = [], set()
+    directory = os.open(root / "sources", os.O_RDONLY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        for (provider, normalized), (slug, url) in found.items():
+            path = root / "sources" / f"{provider}.json"
+            doc = source_file(path, provider)
+            entries = new_entries(provider, [slug], doc["companies"], ())
+            closed = normalized in excluded[provider]
+            if save and entries:
+                doc["companies"].extend(entries)
+                write_json(path, doc)
+            if save and closed:
+                reopened.add((provider, normalized))
+            result.append({"provider": provider, "company": slug, "link": url, "known": not entries and not closed})
+        if reopened:
+            # The next crawl excludes it again if its page is still gone.
+            path = root / "crawler/state/exclude.jsonl"
+            rows = [row for row in json_lines(path) if (provider := row.get("provider") or row["ats"],
+                    key(provider, row.get("source_key") or row["identifier"])) not in reopened]
+            atomic_write(path, "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows).encode())
+    finally:
+        os.close(directory)
+    return result
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -278,10 +323,14 @@ if __name__ == "__main__":
     merge = commands.add_parser("add")
     merge.add_argument("--report", type=Path, required=True)
     merge.add_argument("--jobs", type=Path, required=True)
+    links = commands.add_parser("links", help="companies behind the links given as a JSON array on stdin")
+    links.add_argument("--save", action="store_true")
     args = parser.parse_args()
     if args.command == "find":
         if args.crawls < 1:
             parser.error("--crawls must be positive")
         find(args.crawls)
+    elif args.command == "links":
+        print(json.dumps(from_links(json.load(sys.stdin), args.save)))
     else:
         add(args.report, args.jobs)

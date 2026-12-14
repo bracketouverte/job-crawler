@@ -13,6 +13,7 @@ export const HIDDEN_JOBS_PATH = process.env.HIDDEN_JOBS_PATH ?? join(STATE_DIR, 
 export const SCORE_NOTIFICATIONS_PATH = process.env.SCORE_NOTIFICATIONS_PATH ?? join(STATE_DIR, "score-notifications.json");
 export const RETRY_QUEUE_PATH = process.env.RETRY_QUEUE_PATH ?? join(STATE_DIR, "retry-queue.json");
 export const MATCHER_DIR = process.env.MATCHER_DIR ?? "/matcher";
+export const DISCOVER_SCRIPT = process.env.DISCOVER_SCRIPT ?? "/repo/crawler/discover_companies.py";
 export const PYTHON_BIN = process.env.PYTHON_BIN ?? "python3";
 export const PROFILE_DIR = resolve(MATCHER_DIR, process.env.CAREER_OPS_DIR?.trim() || "career-ops");
 // Same source and overrides as matcher/model_pool.py

@@ -57,6 +57,10 @@ services:
       - ./viewer/public:/app/public:ro
       - ./crawler/state:/app/state
       - ./matcher:/matcher:ro
+      # To add a company to the crawl lists
+      - ./crawler:/repo/crawler:ro
+      - ./crawler/state:/repo/crawler/state
+      - ./sources:/repo/sources
       - ${CAREER_OPS_HOST_DIR:-./matcher}:/career-ops:ro
     environment:
       CATALOG_DB: /app/state/catalog.sqlite
