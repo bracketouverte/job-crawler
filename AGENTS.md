@@ -51,7 +51,7 @@ SAVED_SEARCH_ANALYZER_ENABLED=0
 
 Sinon le viewer poste sur le vrai Discord et lance seul des analyses LLM (toutes les 60 s par défaut).
 
-Les volumes sont relatifs, donc séparés par worktree. Ne jamais monter ni modifier `../job-scrapper/crawler/state` : ce sont les données réelles.
+Les volumes sont relatifs, donc séparés par worktree. Depuis la bascule du 2026-12-14, les données réelles sont dans `job-crawler-v2/crawler/state`, et le viewer de Mike tourne depuis `v2` sur le port 3000 : ne jamais les monter ni les modifier depuis un worktree de tâche. `../job-scrapper/crawler/state` garde la V1 intacte pour un retour en arrière : ne pas y toucher non plus.
 
 Pour nettoyer, lancer `docker compose down --rmi local` depuis le worktree de test. Les fichiers créés dans `crawler/state` et `crawler/output` appartiennent à root : les supprimer via un conteneur avant `git worktree remove`.
 
