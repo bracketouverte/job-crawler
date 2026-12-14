@@ -7,7 +7,6 @@ import { NormalizedJob } from "./types.js";
 // want most. See docs/fonctions-en-arriere-plan.md.
 const API = "https://api.apify.com/v2";
 const ACTOR = "fantastic-jobs~workday-jobs-api";
-const MONTHLY_CAP_USD = 5;
 const JOBS_PER_SEARCH = 200; // the least the service accepts
 const SEARCH_COST_USD = 0.4;
 const KEEP_DAYS = 30;
@@ -99,11 +98,11 @@ export async function importFantasticJobs(catalogDbFile: string, stateDir: strin
     };
     save(new Date(now).toISOString());
 
-    const { current } = await call<{ current: { monthlyUsageUsd: number } }>("users/me/limits", token).catch((error: unknown) => {
+    const { current, limits } = await call<{ current: { monthlyUsageUsd: number }; limits: { maxMonthlyUsageUsd: number } }>("users/me/limits", token).catch((error: unknown) => {
       save(previous);
       throw error;
     });
-    if (!(current.monthlyUsageUsd + SEARCH_COST_USD <= MONTHLY_CAP_USD)) {
+    if (!(current.monthlyUsageUsd + SEARCH_COST_USD <= limits.maxMonthlyUsageUsd)) {
       console.log(JSON.stringify({ event: "fantastic_jobs", search: search.name, skipped: "monthly cap", used_usd: current.monthlyUsageUsd }));
       save(previous);
       return;

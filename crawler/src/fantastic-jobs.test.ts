@@ -24,7 +24,7 @@ function fakeApify(usedUsd: number, items: unknown[] = [ad]): { starts: number }
   const seen = { starts: 0 };
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     const target = String(url);
-    if (target.includes("/limits")) return Response.json({ data: { current: { monthlyUsageUsd: usedUsd } } });
+    if (target.includes("/limits")) return Response.json({ data: { current: { monthlyUsageUsd: usedUsd }, limits: { maxMonthlyUsageUsd: 5 } } });
     if (target.includes("/items")) return Response.json(items);
     if (init?.method === "POST") seen.starts += 1;
     return Response.json({ data: { id: "r", status: "SUCCEEDED", defaultDatasetId: "d" } });
