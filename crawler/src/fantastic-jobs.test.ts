@@ -71,6 +71,17 @@ test("searches run when due, stop at the monthly cap, and a later Workday crawl 
     await importFantasticJobs(dbFile, dir, "t", now + 4 * day);
     assert.equal(apify.starts, 3);
 
+    // A start that fails may have been paid for: not tried again before the next date.
+    const answered = globalThis.fetch;
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === "POST") throw new Error("connection lost");
+      return answered(url, init);
+    }) as typeof fetch;
+    await assert.rejects(importFantasticJobs(dbFile, dir, "t", now + 8 * day));
+    globalThis.fetch = answered;
+    await importFantasticJobs(dbFile, dir, "t", now + 9 * day);
+    assert.equal(apify.starts, 3);
+
     const store = new CatalogStore(dbFile);
     store.recordJobs([normalizeWorkdayJob({ tenant: "acme", shard: "wd1", site: "careers" }, "acme/wd1/careers", { title: "Product Owner", externalPath: path, locationsText: "2 Locations" }, at)], "fantastic-old");
     store.close();

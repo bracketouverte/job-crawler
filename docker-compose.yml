@@ -84,6 +84,8 @@ services:
     environment:
       - PROJECT_DIR=${PWD}
       - TZ=${TZ:-America/New_York}
+      # Passed on to the crawler: Compose does not find .env from inside this container.
+      - APIFY_TOKEN=${APIFY_TOKEN:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - .:/project:ro

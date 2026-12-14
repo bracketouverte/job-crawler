@@ -147,7 +147,8 @@ export class CatalogStore {
         employment_type_canonical = excluded.employment_type_canonical,
         lat = excluded.lat,
         lon = excluded.lon,
-        parsed_jd = COALESCE(excluded.parsed_jd, parsed_jd)
+        -- The viewer's own reading of the whole ad holds more than ours.
+        parsed_jd = CASE WHEN parsed_jd LIKE '%"full_text":"%' THEN parsed_jd ELSE COALESCE(excluded.parsed_jd, parsed_jd) END
     `);
     this.insertMany = this.db.transaction((rows: NormalizedJob[], runId: string) => {
       const now = new Date().toISOString();

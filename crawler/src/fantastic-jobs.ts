@@ -91,9 +91,21 @@ export async function importFantasticJobs(catalogDbFile: string, stateDir: strin
       continue;
     }
 
-    const { current } = await call<{ current: { monthlyUsageUsd: number } }>("users/me/limits", token);
+    // Written before paying: neither a crash nor a crawl started meanwhile may pay for the same search again.
+    const previous = lastRuns[search.name];
+    const save = (date: string | undefined): void => {
+      lastRuns[search.name] = date;
+      writeFileSync(stateFile, `${JSON.stringify(lastRuns, null, 2)}\n`, "utf8");
+    };
+    save(new Date(now).toISOString());
+
+    const { current } = await call<{ current: { monthlyUsageUsd: number } }>("users/me/limits", token).catch((error: unknown) => {
+      save(previous);
+      throw error;
+    });
     if (!(current.monthlyUsageUsd + SEARCH_COST_USD <= MONTHLY_CAP_USD)) {
       console.log(JSON.stringify({ event: "fantastic_jobs", search: search.name, skipped: "monthly cap", used_usd: current.monthlyUsageUsd }));
+      save(previous);
       return;
     }
 
@@ -102,10 +114,6 @@ export async function importFantasticJobs(catalogDbFile: string, stateDir: strin
       token,
       { ...TITLES, ...search.input, limit: JOBS_PER_SEARCH, descriptionType: "text" }
     );
-    // Written once the run exists: a failure after this point must not pay for another one at the next crawl.
-    lastRuns[search.name] = new Date(now).toISOString();
-    writeFileSync(stateFile, `${JSON.stringify(lastRuns, null, 2)}\n`, "utf8");
-
     for (let i = 0; i < 5 && (run.status === "READY" || run.status === "RUNNING"); i += 1) {
       run = await call(`actor-runs/${run.id}?waitForFinish=60`, token);
     }
@@ -128,7 +136,7 @@ export async function importFantasticJobs(catalogDbFile: string, stateDir: strin
   }
 }
 
-function readLastRuns(file: string): Record<string, string> {
+function readLastRuns(file: string): Record<string, string | undefined> {
   let raw: string;
   try {
     raw = readFileSync(file, "utf8");
