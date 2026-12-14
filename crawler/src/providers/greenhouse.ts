@@ -70,5 +70,5 @@ function extractCompensation(job: GreenhouseJob): string | null {
     min: Number(firstString(value?.min_value) ?? NaN),
     max: Number(firstString(value?.max_value) ?? NaN),
     interval: joinStrings([name, interval], " ")
-  })));
+  }))) ?? firstString(entries.find((entry) => typeof entry.value === "string" && /\d/.test(entry.value))?.value);
 }

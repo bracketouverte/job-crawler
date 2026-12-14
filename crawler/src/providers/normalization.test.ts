@@ -281,6 +281,8 @@ test("Greenhouse reads currency ranges without inventing a pay period", () => {
   assert.equal(job.compensation, "USD 75000 - 90000");
   const metadata = [range, { name: "Compensation Range Type", value: "Annually" }];
   assert.equal(normalizeGreenhouseJob("acme", { metadata }, fetchedAt).compensation, "USD 75000 - 90000 per year");
+  const text = [{ name: "Salary", value: "$120,000" }];
+  assert.equal(normalizeGreenhouseJob("acme", { metadata: text }, fetchedAt).compensation, "$120,000");
 });
 
 test("Ashby keeps only amounts in the first salary period", () => {

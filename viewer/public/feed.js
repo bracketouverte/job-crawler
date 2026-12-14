@@ -1822,16 +1822,18 @@
     if (/^(req|r|jr|job)[-_]?\d+[a-z0-9-]*$/i.test(text)) return false;
     if (/^\/?job\//i.test(text)) return false;
     // The crawler's own format: "USD 125000 - 141000 per year"
-    if (/^[A-Z]{3} \d{4,}/.test(text)) return true;
+    if (/^(?!REQ|JOB)[A-Z]{3} [\d.]+(?: - [\d.]+)?(?: per [a-z]+)?$/.test(text)) return true;
     if (!/(salary|compensation|base pay|pay range|ote|equity|bonus|hour|annual|year|yr|[$€£]|\b\d{2,3}\s?k\b|\b\d{2,3}[,\s]\d{3}\b)/i.test(text)) return false;
     return /[$€£]\s?\d|\b\d{2,3}\s?k\b|\b\d{2,3}[,\s]\d{3}\b|\b\d+\s?-\s?\d+\b/i.test(text);
   }
 
   function extractSalaryRange(compensation) {
     if (!isRealCompensation(compensation)) return null;
+    // The crawler's own format is already readable: "USD 9000 - 12000 per month"
+    if (/^(?!REQ|JOB)[A-Z]{3} [\d.]+(?: - [\d.]+)?(?: per [a-z]+)?$/.test(compensation)) return compensation;
     
     // Detect currency symbol
-    const currencyMatch = compensation.match(/[$€£]/) || compensation.match(/^[A-Z]{3}(?= \d)/);
+    const currencyMatch = compensation.match(/[$€£]/);
     const currency = currencyMatch ? currencyMatch[0] : '';
     
     // Extract all numbers (handle formats like $100,000 €90 000 £80k etc.)
