@@ -21,6 +21,7 @@ type SmartRecruitersLocation = {
   region?: unknown;
   country?: unknown;
   remote?: unknown;
+  hybrid?: unknown;
 };
 
 type SmartRecruitersJob = {
@@ -104,7 +105,7 @@ export function normalizeSmartRecruitersJob(
     employment_type: firstString(job.typeOfEmployment?.label, job.typeOfEmployment?.name),
     compensation: null,
     department: firstString(job.department?.label, job.department?.name, job.function?.label, job.function?.name),
-    office: job.location?.remote === true ? "Remote" : null,
+    office: job.location?.hybrid === true ? "Hybrid" : job.location?.remote === true ? "Remote" : null,
     language: firstString(job.language),
     updated_at: firstString(job.updatedDate, postedAt),
     posted_at: postedAt,
