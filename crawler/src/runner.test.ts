@@ -160,14 +160,14 @@ test("runCrawler filters jobs by updated_at age when maxAgeHours is set", async 
   }
 });
 
-test("runCrawler passes SmartRecruiters source templates to provider", async () => {
+test("runCrawler uses the SmartRecruiters list template, and links to the public ad", async () => {
   const dir = await mkdtemp(join(tmpdir(), "crawler-test-"));
   const sources = join(dir, "sources");
   await mkdir(sources);
   await writeFile(join(sources, "smartrecruiters.json"), JSON.stringify({
     provider: "smartrecruiters",
     url_template: "https://example.test/sr/{identifier}/postings",
-    jobid_template: "https://example.test/jobs/{identifier}/{job_id}",
+    jobid_template: "https://api.example.test/{identifier}/{job_id}", // older source files still have it
     companies: [{ identifier: "acme" }]
   }));
 
@@ -204,7 +204,7 @@ test("runCrawler passes SmartRecruiters source templates to provider", async () 
 
     const jsonl = await readFile(out, "utf8");
     assert.match(jsonl, /Smart Job/);
-    assert.match(jsonl, /https:\/\/example.test\/jobs\/acme\/sr-1/);
+    assert.match(jsonl, /https:\/\/jobs.smartrecruiters.com\/acme\/sr-1/);
     assert.equal(report.providers.smartrecruiters.succeeded, 1);
     assert.equal(report.total_jobs, 1);
   } finally {

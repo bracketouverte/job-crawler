@@ -37,6 +37,7 @@
   }
 
   const HIDDEN_KEY        = 'job-viewer:hidden';
+  const HIDDEN_CHANGES_KEY = 'job-viewer:hidden-changes';
   const VISITED_KEY       = 'job-viewer:visited';
   const FAV_COMPANIES_KEY = 'job-viewer:favorite-companies';
 
@@ -133,16 +134,51 @@
     saveSet(VISITED_KEY, new Set([...visitedJobs].slice(-500)));
   }
 
-  async function syncHiddenJobs() {
-    try {
-      await fetch('/api/hidden-jobs', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ hidden: [...hiddenJobs] })
-      });
-    } catch {
-      // Hiding remains local even if the background analyzer sync is temporarily unavailable.
-    }
+  // The server holds the list. Changes wait in the browser until it confirms them: key -> hidden or not.
+  // A browser that never sent any starts with all it has hidden so far.
+  function loadHiddenChanges() {
+    const raw = localStorage.getItem(HIDDEN_CHANGES_KEY);
+    if (raw === null) return new Map([...loadSet(HIDDEN_KEY)].map(key => [key, true]));
+    try { return new Map(JSON.parse(raw)); } catch { return new Map(); }
+  }
+  function saveHiddenChanges(changes) {
+    localStorage.setItem(HIDDEN_CHANGES_KEY, JSON.stringify([...changes]));
+  }
+  function setHidden(key, hidden) {
+    const changes = loadHiddenChanges().set(key, hidden);
+    saveHiddenChanges(changes);
+    if (hidden) hiddenJobs.add(key); else hiddenJobs.delete(key);
+    saveSet(HIDDEN_KEY, hiddenJobs);
+    syncHiddenJobs();
+  }
+
+  let hiddenSync  = Promise.resolve();
+  let hiddenRetry = null;
+  function syncHiddenJobs() {
+    hiddenSync = hiddenSync.then(sendHiddenChanges).catch(() => {
+      clearTimeout(hiddenRetry);
+      hiddenRetry = setTimeout(syncHiddenJobs, 30000);
+    });
+  }
+  async function sendHiddenChanges() {
+    const sent = loadHiddenChanges();
+    const keys = hidden => [...sent].filter(([, value]) => value === hidden).map(([key]) => key);
+    const res = await fetch('/api/hidden-jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ add: keys(true), remove: keys(false) })
+    });
+    if (!res.ok) throw new Error(`hidden jobs: HTTP ${res.status}`);
+    const serverHidden = new Set((await res.json()).hidden);
+
+    const changes = loadHiddenChanges(); // some may have come in meanwhile
+    for (const [key, value] of sent) if (changes.get(key) === value) changes.delete(key);
+    saveHiddenChanges(changes);
+    for (const [key, value] of changes) { if (value) serverHidden.add(key); else serverHidden.delete(key); }
+    const same = serverHidden.size === hiddenJobs.size && [...serverHidden].every(key => hiddenJobs.has(key));
+    hiddenJobs = serverHidden;
+    saveSet(HIDDEN_KEY, hiddenJobs);
+    if (!same) renderCurrentView();
   }
 
   /* ── Age badge ───────────────────────────────────────────────── */
@@ -419,9 +455,7 @@
 
   /* ── Hide / undo ─────────────────────────────────────────────── */
   function hideJob(key, job) {
-    hiddenJobs.add(key);
-    saveSet(HIDDEN_KEY, hiddenJobs);
-    syncHiddenJobs();
+    setHidden(key, true);
     lastHidden = { key, job };
     renderCurrentView();
     const nid = pushNotif('neutral', `Hidden "${job.title ?? ''}"`, null, true, 5000);
@@ -429,9 +463,7 @@
   }
   function undoHide() {
     if (!lastHidden) return;
-    hiddenJobs.delete(lastHidden.key);
-    saveSet(HIDDEN_KEY, hiddenJobs);
-    syncHiddenJobs();
+    setHidden(lastHidden.key, false);
     if (lastHidden._notifId) dismissNotif(lastHidden._notifId);
     lastHidden = null;
     renderCurrentView();
@@ -1092,10 +1124,19 @@
   }
 
   async function analyzeJob(job, _triggerEl, mode) {
-    const params = new URLSearchParams({ provider: job.provider, source_key: job.source_key, job_id: job.job_id });
-    const probe = await fetch(`/api/job-parsed?${params}`);
-    if (!probe.ok) {
-      openPasteJdModal(job, mode);
+    if (activeAnalysisJobs.has(activeJobRunKey(job, mode))) return;
+    setMainBtnSpinner(job, 'Reading the ad…', mode);
+    try {
+      const read = await fetch('/api/job-parsed', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: job.provider, source_key: job.source_key, job_id: job.job_id }) });
+      if (read.status === 422) {
+        restoreMainBtn(job, mode);
+        askForJd(job, mode);
+        return;
+      }
+      if (!read.ok) throw new Error((await read.json()).error || 'Could not read the ad');
+    } catch (e) {
+      _handleAnalyzeError(job, mode, null, e);
       return;
     }
     const spinnerLabel = 'Analyzing fit…';
@@ -1120,6 +1161,13 @@
     }
   }
 
+  // Another ad may be being pasted: do not replace it
+  function askForJd(job, mode) {
+    if (!document.getElementById('paste-jd-modal')) { openPasteJdModal(job, mode); return; }
+    pushNotif('error', `Could not read the ad · ${job.title ?? 'Job'} · ${companyName(job)}`, null, false, null,
+      [{ label: 'Paste it', onClick: () => openPasteJdModal(job, mode) }]);
+  }
+
   function openPasteJdModal(job, mode) {
     const existing = document.getElementById('paste-jd-modal');
     if (existing) existing.remove();
@@ -1133,7 +1181,7 @@
           <span>Paste Job Description</span>
           <button class="paste-jd-close" id="paste-jd-close">✕</button>
         </div>
-        <p class="paste-jd-hint">Job page could not be fetched. Paste the full JD text below to run a proper analysis.</p>
+        <p class="paste-jd-hint"><strong>${esc(job.title ?? 'Job')} · ${esc(companyName(job))}</strong><br>Job page could not be fetched. Paste the full JD text below to run a proper analysis.</p>
         <textarea id="paste-jd-text" class="paste-jd-textarea" placeholder="Paste the full job description here…" rows="14"></textarea>
         <div class="paste-jd-modal-footer">
           <button class="btn btn-ghost" id="paste-jd-cancel">Cancel</button>

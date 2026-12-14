@@ -53,6 +53,8 @@ The viewer expects access to the matcher codebase because it can parse job URLs 
 - `GET /api/match-runs/:id`
 - `GET /api/match-runs/:id/results`
 - `GET /api/job-parsed`
+- `POST /api/job-parsed` (reads the ad now, 422 when it cannot)
+- `POST /api/hidden-jobs` (`add` and `remove`, answers the whole list)
 - `GET /api/logo-dev/brand`
 
 ## Discord Notifications

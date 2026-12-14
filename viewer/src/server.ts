@@ -48,8 +48,10 @@ import {
   parseJobPost,
   persistParsedMetadata,
   fetchCompanyContext,
+  hasSections,
+  loadJobPost,
 } from "./lib/match-run.js";
-import { readHiddenJobs, writeHiddenJobs } from "./lib/notifications.js";
+import { changeHiddenJobs } from "./lib/notifications.js";
 import { modelHealth, scoringBlockedReason, startModelHealthChecks } from "./lib/model-health.js";
 import { isCrawlerActive, runSavedSearchAnalyzerOnce } from "./lib/saved-search.js";
 
@@ -394,21 +396,17 @@ app.get("/api/auto-analyzer", (_req, res) => {
   });
 });
 
-app.get("/api/hidden-jobs", async (_req, res) => {
-  const hidden = await readHiddenJobs();
-  res.json({ hidden: [...hidden] });
-});
-
-app.put("/api/hidden-jobs", async (req, res) => {
-  const rawHidden = (req.body as { hidden?: unknown }).hidden;
-  if (!Array.isArray(rawHidden)) {
-    res.status(400).json({ error: "hidden must be an array" });
+// Browsers send what changed, never their whole list: a new one would erase the others' choices
+app.post("/api/hidden-jobs", async (req, res) => {
+  const { add, remove } = req.body as { add?: unknown; remove?: unknown };
+  const isKeyList = (value: unknown): value is string[] =>
+    Array.isArray(value) && value.every((key) => typeof key === "string" && key.trim() !== "");
+  if (!isKeyList(add) || !isKeyList(remove)) {
+    res.status(400).json({ error: "add and remove must be arrays of job keys" });
     return;
   }
-  const hidden = new Set(rawHidden.filter((key): key is string => typeof key === "string" && key.trim() !== ""));
   try {
-    await writeHiddenJobs(hidden);
-    res.json({ hidden: [...hidden] });
+    res.json({ hidden: [...await changeHiddenJobs(add, remove)] });
   } catch (error) {
     console.error("/api/hidden-jobs error:", error);
     res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
@@ -489,6 +487,26 @@ app.get("/api/job-parsed", async (req, res) => {
   } catch {
     res.status(500).json({ error: "Corrupted parse cache" });
   }
+});
+
+// Reads the ad now, so that the analysis starts from its text
+app.post("/api/job-parsed", async (req, res) => {
+  const { provider, source_key, job_id } = req.body as Record<string, string | undefined>;
+  if (!provider || !source_key || !job_id) {
+    res.status(400).json({ error: "provider, source_key, and job_id are required" });
+    return;
+  }
+  const job = selectJobStatement.get(provider, source_key, job_id) as JobRow | undefined;
+  if (!job) {
+    res.status(404).json({ error: "Job not found" });
+    return;
+  }
+  const { parsed, parseError } = await loadJobPost(job);
+  if (!parsed.full_text && !hasSections(parsed)) {
+    res.status(422).json({ error: parseError ?? "The job page holds no description" });
+    return;
+  }
+  res.json({ ok: true });
 });
 
 app.get("/api/enrich", async (req, res) => {
