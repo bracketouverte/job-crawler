@@ -130,23 +130,25 @@ export class CatalogStore {
       ON CONFLICT(provider, source_key, job_id) DO UPDATE SET
         title = excluded.title,
         -- Workday's own list says "3 Locations" and never the work mode: keep what another source told us.
-        location = CASE WHEN excluded.provider = 'workday' AND excluded.location GLOB '[0-9]* Locations'
+        -- The iCIMS sitemap only supplies links. Keep details read from the ad.
+        location = CASE WHEN excluded.provider = 'icims' THEN COALESCE(excluded.location, location)
+          WHEN excluded.provider = 'workday' AND excluded.location GLOB '[0-9]* Locations'
           THEN COALESCE(location, excluded.location) ELSE excluded.location END,
-        employment_type = excluded.employment_type,
-        compensation = excluded.compensation,
+        employment_type = CASE WHEN excluded.provider = 'icims' THEN COALESCE(excluded.employment_type, employment_type) ELSE excluded.employment_type END,
+        compensation = CASE WHEN excluded.provider = 'icims' THEN COALESCE(excluded.compensation, compensation) ELSE excluded.compensation END,
         department = excluded.department,
-        office = CASE WHEN excluded.provider = 'workday' THEN COALESCE(excluded.office, office) ELSE excluded.office END,
+        office = CASE WHEN excluded.provider IN ('workday', 'icims') THEN COALESCE(excluded.office, office) ELSE excluded.office END,
         language = excluded.language,
-        updated_at = excluded.updated_at,
-        posted_at = excluded.posted_at,
+        updated_at = CASE WHEN excluded.provider = 'icims' THEN COALESCE(excluded.updated_at, updated_at) ELSE excluded.updated_at END,
+        posted_at = CASE WHEN excluded.provider = 'icims' THEN COALESCE(excluded.posted_at, posted_at) ELSE excluded.posted_at END,
         job_url = excluded.job_url,
         fetched_at = excluded.fetched_at,
         last_seen_at = excluded.last_seen_at,
         seen_run_id = excluded.seen_run_id,
         skill_tier = excluded.skill_tier,
-        employment_type_canonical = excluded.employment_type_canonical,
-        lat = excluded.lat,
-        lon = excluded.lon,
+        employment_type_canonical = CASE WHEN excluded.provider = 'icims' THEN COALESCE(excluded.employment_type_canonical, employment_type_canonical) ELSE excluded.employment_type_canonical END,
+        lat = CASE WHEN excluded.provider = 'icims' THEN COALESCE(excluded.lat, lat) ELSE excluded.lat END,
+        lon = CASE WHEN excluded.provider = 'icims' THEN COALESCE(excluded.lon, lon) ELSE excluded.lon END,
         -- The viewer's own reading of the whole ad holds more than ours.
         parsed_jd = CASE WHEN parsed_jd LIKE '%"full_text":"%' THEN parsed_jd ELSE COALESCE(excluded.parsed_jd, parsed_jd) END
     `);

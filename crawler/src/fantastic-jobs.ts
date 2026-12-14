@@ -17,7 +17,7 @@ const SEARCHES = [
   { name: "florida", everyDays: 15, input: { locationSearch: ["Florida"] } },
 ];
 // Same titles as the saved searches of the viewer.
-const TITLES = {
+export const TITLES = {
   titleSearch: ["Product Manager", "Product Owner", "Product Builder"],
   titleExclusionSearch: ["Associate", "Growth", "Marketing", "Salesforce"],
 };
