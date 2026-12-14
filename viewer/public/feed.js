@@ -45,7 +45,7 @@
   let visitedJobs       = loadSet(VISITED_KEY);
   let favoriteCompanies = loadFaveMap();
 
-  let lastHidden   = null;
+  let profileLocation = null; // filled by fetchConfig
   let panelJobData = null;
   let notifSeq     = 0;
 
@@ -457,24 +457,15 @@
   /* ── Hide / undo ─────────────────────────────────────────────── */
   function hideJob(key, job) {
     setHidden(key, true);
-    lastHidden = { key, job };
     renderCurrentView();
-    const nid = pushNotif('neutral', `Hidden "${job.title ?? ''}"`, null, true, 5000);
-    lastHidden._notifId = nid;
-  }
-  function undoHide() {
-    if (!lastHidden) return;
-    setHidden(lastHidden.key, false);
-    if (lastHidden._notifId) dismissNotif(lastHidden._notifId);
-    lastHidden = null;
-    renderCurrentView();
+    pushNotif('neutral', `Hidden "${job.title ?? ''}"`, null, () => { setHidden(key, false); renderCurrentView(); }, 5000);
   }
 
   /* ── Notification stack ──────────────────────────────────────── */
-  // pushNotif(kind, title, body, withUndo, autoDismissMs, actions, options) -> notifId
+  // pushNotif(kind, title, body, onUndo, autoDismissMs, actions, options) -> notifId
   // kind: 'neutral' | 'success' | 'error'
   // actions: optional array of { label, className?, onClick?, autoDismiss?:boolean }
-  function pushNotif(kind, title, body, withUndo, autoDismissMs, actions, options) {
+  function pushNotif(kind, title, body, onUndo, autoDismissMs, actions, options) {
     const id = ++notifSeq;
     const stack = document.getElementById('notif-stack');
 
@@ -500,11 +491,11 @@
     const actionsEl = document.createElement('div');
     actionsEl.className = 'notif-actions';
 
-    if (withUndo) {
+    if (onUndo) {
       const undoBtn = document.createElement('button');
       undoBtn.className = 'notif-undo';
       undoBtn.textContent = 'Undo';
-      undoBtn.addEventListener('click', () => { undoHide(); });
+      undoBtn.addEventListener('click', () => { dismissNotif(id); onUndo(); });
       actionsEl.appendChild(undoBtn);
     }
 
@@ -1408,19 +1399,15 @@
 
   /* ── URL state persistence ───────────────────────────────────── */
   function pushUrlState(page) {
-    const p = new URLSearchParams();
-    const title   = document.getElementById('filter-title').value.trim();
-    const myLoc   = document.getElementById('filter-mylocation').value.trim();
-    const remote  = document.getElementById('filter-remote').checked;
-    const company = document.getElementById('filter-company').value.trim();
-    const days    = document.getElementById('filter-days').value.trim();
-    const sources = getSelectedProviders();
-    if (title)                    p.set('title', title);
-    if (myLoc)                    p.set('myLoc', myLoc);
-    if (!remote)                  p.set('remote', '0');
-    if (company)                  p.set('company', company);
-    if (days)                     p.set('days', days);
-    if (sources.length)           p.set('sources', sources.join(','));
+    const p = buildSearchParams();
+    // An emptied location stays empty on reload, instead of taking the profile's again
+    if (!p.has('myLoc') && profileLocation) p.set('myLoc', '');
+    for (const [name, menu] of [['tiers', tierMenu], ['types', typeMenu]]) {
+      const boxes = checkboxes(menu);
+      if (boxes.every(box => box.checked === box.defaultChecked)) p.delete(name);
+      else p.set(name, boxes.filter(box => box.checked).map(box => box.value).join(',') || 'all');
+    }
+    if (p.has('favCompanies')) { p.delete('favCompanies'); p.set('fav', '1'); }
     const activeIds = activeSavedSearches().map(s => searchId(s.id));
     if (activeIds.length > 0)     p.set('searches', activeIds.join(','));
     if (page && page > 1)         p.set('page', String(page));
@@ -1428,13 +1415,25 @@
     history.replaceState(null, '', qs ? `?${qs}` : location.pathname);
   }
 
+  function checkboxes(menu) {
+    return [...menu.querySelectorAll('input[type="checkbox"]')];
+  }
+
   function restoreFromUrl() {
     const p = new URLSearchParams(location.search);
-    if (p.has('title'))    document.getElementById('filter-title').value    = p.get('title');
-    if (p.has('myLoc'))    document.getElementById('filter-mylocation').value = p.get('myLoc');
+    const fields = { title: 'filter-title', myLoc: 'filter-mylocation', company: 'filter-company', days: 'filter-days',
+      inc: 'filter-include', exc: 'filter-exclude', score: 'filter-score' };
+    for (const [name, id] of Object.entries(fields)) if (p.has(name)) document.getElementById(id).value = p.get(name);
     if (p.has('remote'))   document.getElementById('filter-remote').checked = p.get('remote') !== '0';
-    if (p.has('company'))  document.getElementById('filter-company').value  = p.get('company');
-    if (p.has('days'))     document.getElementById('filter-days').value     = p.get('days');
+    document.getElementById('fav-only-toggle').checked       = p.get('fav') === '1';
+    document.getElementById('evaluated-only-toggle').checked = p.get('evaluated') === '1';
+    for (const [name, menu] of [['tiers', tierMenu], ['types', typeMenu]]) {
+      const values = p.get(name)?.split(',');
+      for (const box of checkboxes(menu)) box.checked = values ? values.includes(box.value) : box.defaultChecked;
+    }
+    syncTierLabel();
+    syncTypeLabel();
+    syncKeywordClearButtons();
     // sources: deferred to loadSources() since checkboxes don't exist yet at boot
     activeSearchIds.clear();
     if (p.has('searches')) {
@@ -1676,7 +1675,10 @@
     return p;
   }
 
+  const loadingHtml = document.getElementById('loading-state').innerHTML;
+
   async function fetchJobs(page = 1, signal = null) {
+    document.getElementById('loading-state').innerHTML     = loadingHtml; // an earlier error took its place
     document.getElementById('loading-state').style.display = 'block';
     document.getElementById('jobs-list').style.display     = 'none';
     document.getElementById('empty-state').style.display   = 'none';
@@ -1722,6 +1724,7 @@
         params.set('page', String(page));
         const res  = await fetch(`/api/jobs?${params}`, signal ? { signal } : {});
         const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
         totalJobs   = data.total;
         pageSize    = data.pageSize;
         currentPage = data.page;
@@ -1770,8 +1773,9 @@
       if (data.ensemble) ensembleConfig = data.ensemble;
       if (typeof data.scoreNotifyMinScore === 'number') scoreNotifyMinScore = data.scoreNotifyMinScore;
       // Pre-fill My location from profile if not already set by URL state
-      if (data.userLocation && !document.getElementById('filter-mylocation').value) {
-        document.getElementById('filter-mylocation').value = data.userLocation;
+      profileLocation = data.userLocation;
+      if (profileLocation && !new URLSearchParams(location.search).has('myLoc')) {
+        document.getElementById('filter-mylocation').value = profileLocation;
       }
       renderCurrentView();
     } catch {}
@@ -2183,12 +2187,11 @@
 
   /* ── Boot ────────────────────────────────────────────────────── */
   const bootPage = restoreFromUrl();
-  loadSources();
   renderFavChips();
   syncHiddenJobs();
-  fetchConfig();
   fetchStats();
-  fetchJobs(bootPage);
+  // The first search needs the sources of the address and the profile's location
+  Promise.all([loadSources(), fetchConfig()]).then(() => fetchJobs(bootPage));
   pollAutoAnalyzer();
   pollCrawlStatus();
 
