@@ -110,6 +110,18 @@ test("normalizes Teamtailor RSS items", () => {
   assert.equal(job.updated_at, "2026-04-15T12:00:00.000Z");
 });
 
+test("decodes only standard XML entities and valid numeric references once in Teamtailor labels", () => {
+  const job = normalizeTeamtailorJob("acme", {
+    title: "R&amp;D &lt;Lead&gt; &quot;A&quot; &amp;lt; &custom;",
+    "tt:locations": { "tt:location": { "tt:name": "L&apos;Ha&#255;" } },
+    "tt:department": "Tools &#x1F527; &#0; &#xD800; &#x110000;"
+  }, fetchedAt);
+
+  assert.equal(job.title, 'R&D <Lead> "A" &lt; &custom;');
+  assert.equal(job.location, "L'Haÿ");
+  assert.equal(job.department, "Tools 🔧 &#0; &#xD800; &#x110000;");
+});
+
 test("normalizes Workday jobs", () => {
   const job = normalizeWorkdayJob(
     { tenant: "acme", shard: "wd5", site: "careers" },

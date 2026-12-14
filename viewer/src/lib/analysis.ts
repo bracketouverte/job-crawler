@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { AnalysisCache, CachedJobAnalysis, SinglePipelineResult } from "./types.js";
 import { ANALYSIS_CACHE_PATH } from "./config.js";
-import { db, updateAnalysisScoreStatement } from "./db.js";
+import { backfillAnalysisScoresStatement, db, updateAnalysisScoreStatement } from "./db.js";
 
 // ---------------------------------------------------------------------------
 // Schema bootstrap — runs synchronously at module load, idempotent
@@ -189,25 +189,14 @@ function writeScoreToJobRow(jobKey: string, analysis: unknown): void {
 
 // Backfill analysis_score for existing job_analyses rows that don't yet have a score in catalog_jobs
 {
-  const rows = db.prepare(
-    `SELECT ja.job_key, ja.analysis
-     FROM job_analyses ja
-     JOIN catalog_jobs cj ON cj.provider || '|' || cj.source_key || '|' || cj.job_id = ja.job_key
-     WHERE cj.analysis_score IS NULL
-       AND ja.pipeline IN ('claude-ensemble', 'ensemble', 'claude', 'legacy', 'maverick')
-     GROUP BY ja.job_key`,
-  ).all() as { job_key: string; analysis: string }[];
-
-  if (rows.length > 0) {
-    db.transaction(() => {
-      for (const row of rows) {
-        let analysis: unknown;
-        try { analysis = JSON.parse(row.analysis); } catch { continue; }
-        writeScoreToJobRow(row.job_key, analysis);
-      }
-    })();
-    console.log(`[analysis] backfilled analysis_score for ${rows.length} jobs`);
-  }
+  const cache = readAnalysisCacheSync();
+  db.transaction(() => {
+    for (const [jobKey, cached] of Object.entries(cache)) {
+      const score = analysisScore5(bestAnalysis(cached));
+      const key = parseJobKey(jobKey);
+      if (key && score !== null && score > 0) backfillAnalysisScoresStatement.run({ score, ...key });
+    }
+  })();
 }
 
 // ---------------------------------------------------------------------------

@@ -86,7 +86,8 @@ export async function notifyDiscordForScore(row: Record<string, unknown>, runId:
 
   if (!response.ok) {
     const errMsg = `Discord webhook failed with status ${response.status}`;
-    // Enqueue a discord-only retry item; store the row JSON in error field for the scheduler to re-use
+    // A retry already has a queue item. Let the scheduler update its attempt count.
+    if (row._run_id) throw new Error(errMsg);
     const discordQueueId = `discord_${runId}_${row.provider}_${row.source_key}_${row.job_id}`.replace(/[^a-z0-9_]/gi, "_");
     await upsertQueueItem({
       id: discordQueueId,
@@ -101,7 +102,8 @@ export async function notifyDiscordForScore(row: Record<string, unknown>, runId:
       next_retry_at: new Date(Date.now() + 60_000).toISOString(),
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
-      error: JSON.stringify({ ...row, _run_id: runId }),
+      discord_payload: JSON.stringify({ ...row, _run_id: runId }),
+      error: errMsg,
     });
     throw new Error(errMsg);
   }

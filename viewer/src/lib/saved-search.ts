@@ -25,9 +25,9 @@ import {
 import { scoringBlockedReason } from "./model-health.js";
 import { readQueue } from "./queue.js";
 
-export async function readSavedSearches(): Promise<SavedSearch[]> {
+export async function readSavedSearches(path = SAVED_SEARCHES_PATH): Promise<SavedSearch[]> {
   try {
-    const raw = await readFile(SAVED_SEARCHES_PATH, "utf8");
+    const raw = await readFile(path, "utf8");
     const parsed = JSON.parse(raw) as unknown;
     return Array.isArray(parsed) ? parsed.filter((item): item is SavedSearch => item !== null && typeof item === "object") : [];
   } catch (error) {

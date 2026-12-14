@@ -19,6 +19,7 @@ export type QueueItem = {
   subtasks: QueueSubtask[];
   attempt: number;
   max_attempts: number;
+  discord_payload?: string;
   next_retry_at?: string;
   created_at: string;
   updated_at: string;

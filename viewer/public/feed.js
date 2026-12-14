@@ -253,15 +253,16 @@
     const pipelines = job.pipelines || {};
     const btn = (mode, jsClass) => {
       const p = PIPELINES[mode];
-      const result = pipelines[mode];
-      const score = Number(result?.analysis?.score_5 || 0);
+      const tag = pipelines[mode] ? mode : pipelines.claude ? 'claude'
+        : Object.keys(pipelines).sort((a, b) => pipelines[b].analyzed_at.localeCompare(pipelines[a].analyzed_at))[0];
+      const score = Number((pipelines[tag]?.analysis ?? job.analysis)?.score_5 || 0);
       const scoreBadge = score > 0
-        ? `<button class="btn-score-badge js-open-panel-pipeline" data-pipeline="${esc(mode)}" style="background:${p.color}" title="Open analysis">${score.toFixed(1)}<span class="btn-score-badge-max">/5</span></button>`
+        ? `<button class="btn-score-badge js-open-panel-pipeline" data-pipeline="${esc(tag || '')}" style="background:${p.color}" title="Open analysis">${score.toFixed(1)}<span class="btn-score-badge-max">/5</span></button>`
         : '';
       return `
       <div class="btn-analyze-wrap">
         <button class="btn btn-analyze ${p.btnClass} ${jsClass}${score > 0 ? ' ran' : ''}" title="${p.label} analysis · ${p.dur}">
-          <span class="btn-spark ${p.spark}">✦</span> ${esc(p.label)} analyze
+          <span class="btn-spark ${p.spark}">✦</span> ${esc(p.label)}
         </button>
         ${scoreBadge}
       </div>`;
@@ -426,6 +427,8 @@
       const footerEl = card.querySelector('.job-footer');
       footerEl.innerHTML = footerHtml(job);
       bindFooterEvents(footerEl, job);
+
+      card.querySelector('.hide-btn').addEventListener('click', () => hideJob(key, job));
 
       /* events */
       card.querySelectorAll('.js-visit').forEach(el => {
@@ -929,7 +932,7 @@
       if (!card) return;
       const jsClass = MODE_BTN_CLASS[mode] || 'js-analyze-claude-ens';
       const btn = card.querySelector(`.${jsClass}`);
-      if (btn) { btn.disabled = false; btn.innerHTML = `<span class="btn-spark ${PIPELINES[mode]?.spark || ''}">✦</span> ${PIPELINES[mode]?.label || mode} analyze`; }
+      if (btn) { btn.disabled = false; btn.innerHTML = `<span class="btn-spark ${PIPELINES[mode]?.spark || ''}">✦</span> ${PIPELINES[mode]?.label || mode}`; }
       return;
     }
     const footer = card?.querySelector('.job-footer');
@@ -1245,7 +1248,7 @@
 
         if (run.status === 'failed') {
           restoreMainBtn(job, mode);
-          pushNotif('error', `Failed · ${job.title ?? 'Job'} · ${comp}`, `${modeLabel(mode)} · ${durStr}`, false, null);
+          pushNotif('error', `Failed · ${job.title ?? 'Job'} · ${comp}`, `${modeLabel(mode)} · ${durStr} · ${run.error || 'Unknown error'}`, false, null);
           return;
         }
 
@@ -1293,6 +1296,7 @@
           }
         }
 
+        if (document.getElementById('filter-score').value === 'none' && updatedJob.analysis?.score_5 > 0) fetchJobs(currentPage);
         pushNotif(
           'success',
           `Done · ${updatedJob.title ?? 'Job'} · ${comp}`,
@@ -1312,12 +1316,12 @@
       }
 
       scheduleRunPoll(runId);
-    } catch {
+    } catch (err) {
       activeRuns.delete(runId);
       activeAnalysisJobs.delete(activeJobRunKey(job, mode));
       dismissNotif(notifId);
       restoreMainBtn(job, mode);
-      pushNotif('error', `Failed · ${job.title ?? 'Job'} · ${companyName(job)}`, `${modeLabel(mode)} · network error`, false, null);
+      pushNotif('error', `Failed · ${job.title ?? 'Job'} · ${companyName(job)}`, `${modeLabel(mode)} · ${err.message || 'Network error'}`, false, null);
     }
   }
 
@@ -1398,7 +1402,7 @@
   }
 
   /* ── URL state persistence ───────────────────────────────────── */
-  function pushUrlState(page) {
+  function pushUrlState(page, method) {
     const p = buildSearchParams();
     // An emptied location stays empty on reload, instead of taking the profile's again
     if (!p.has('myLoc') && profileLocation) p.set('myLoc', '');
@@ -1412,7 +1416,7 @@
     if (activeIds.length > 0)     p.set('searches', activeIds.join(','));
     if (page && page > 1)         p.set('page', String(page));
     const qs = p.toString();
-    history.replaceState(null, '', qs ? `?${qs}` : location.pathname);
+    history[method](null, '', qs ? `?${qs}` : location.pathname);
   }
 
   function checkboxes(menu) {
@@ -1423,8 +1427,8 @@
     const p = new URLSearchParams(location.search);
     const fields = { title: 'filter-title', myLoc: 'filter-mylocation', company: 'filter-company', days: 'filter-days',
       inc: 'filter-include', exc: 'filter-exclude', score: 'filter-score' };
-    for (const [name, id] of Object.entries(fields)) if (p.has(name)) document.getElementById(id).value = p.get(name);
-    if (p.has('remote'))   document.getElementById('filter-remote').checked = p.get('remote') !== '0';
+    for (const [name, id] of Object.entries(fields)) document.getElementById(id).value = p.get(name) ?? (name === 'myLoc' ? profileLocation || '' : '');
+    document.getElementById('filter-remote').checked = p.get('remote') !== '0';
     document.getElementById('fav-only-toggle').checked       = p.get('fav') === '1';
     document.getElementById('evaluated-only-toggle').checked = p.get('evaluated') === '1';
     for (const [name, menu] of [['tiers', tierMenu], ['types', typeMenu]]) {
@@ -1512,9 +1516,7 @@
   function onFilterChange() {
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
-      if (fetchJobsController) fetchJobsController.abort();
-      fetchJobsController = new AbortController();
-      fetchJobs(1, fetchJobsController.signal);
+      fetchJobs(1);
     }, 250);
   }
   ['filter-title','filter-mylocation','filter-company','filter-days'].forEach(id => {
@@ -1576,9 +1578,7 @@
   });
 
   function refetchFromToggle() {
-    if (fetchJobsController) fetchJobsController.abort();
-    fetchJobsController = new AbortController();
-    fetchJobs(1, fetchJobsController.signal);
+    fetchJobs(1);
   }
   document.getElementById('fav-only-toggle').addEventListener('change', refetchFromToggle);
   document.getElementById('evaluated-only-toggle').addEventListener('change', refetchFromToggle);
@@ -1677,7 +1677,11 @@
 
   const loadingHtml = document.getElementById('loading-state').innerHTML;
 
-  async function fetchJobs(page = 1, signal = null) {
+  async function fetchJobs(page = 1, historyMethod = 'replaceState') {
+    requestedPage = page;
+    fetchJobsController?.abort();
+    fetchJobsController = new AbortController();
+    const { signal } = fetchJobsController;
     document.getElementById('loading-state').innerHTML     = loadingHtml; // an earlier error took its place
     document.getElementById('loading-state').style.display = 'block';
     document.getElementById('jobs-list').style.display     = 'none';
@@ -1689,56 +1693,27 @@
         await savedSearchesPromise;
       }
       const active = activeSavedSearches();
-      if (active.length > 1) {
-        // Multi-search: fetch each selected search in parallel, dedupe by jobKey
-        const responses = await Promise.all(active.map(s => {
-          const p = buildSearchParams({
-            title: s.title ?? '', myLoc: s.location ?? '', remote: true,
-            company: s.company ?? '', days: s.days ?? '',
-            sources: s.sources || [],
-          });
-          p.set('page', '1');
-          p.set('limit', '200');
-          return fetch(`/api/jobs?${p}`, signal ? { signal } : {}).then(r => r.json());
-        }));
-        const seen = new Set();
-        const merged = [];
-        for (const data of responses) {
-          for (const job of (data.jobs || [])) {
-            const k = jobKey(job);
-            if (!seen.has(k)) { seen.add(k); merged.push(job); }
-          }
-        }
-        // Sort merged by posted_at desc
-        merged.sort((a, b) => {
-          const da = a.posted_at || a.first_seen_at || '';
-          const db_ = b.posted_at || b.first_seen_at || '';
-          return da < db_ ? 1 : da > db_ ? -1 : 0;
-        });
-        totalJobs   = merged.length;
-        pageSize    = merged.length;
-        currentPage = 1;
-        allJobs     = merged;
-      } else {
-        const params = buildSearchParams();
-        params.set('page', String(page));
-        const res  = await fetch(`/api/jobs?${params}`, signal ? { signal } : {});
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error);
-        totalJobs   = data.total;
-        pageSize    = data.pageSize;
-        currentPage = data.page;
-        allJobs     = data.jobs;
-        const totalPages = Math.ceil(totalJobs / pageSize);
-        if (totalPages > 1) {
-          document.getElementById('page-info').textContent = `Page ${currentPage} / ${totalPages}`;
-          document.getElementById('btn-prev').disabled = currentPage <= 1;
-          document.getElementById('btn-next').disabled = currentPage >= totalPages;
-          document.getElementById('pagination').style.display = 'flex';
-        }
+      const params = active.length > 1
+        ? buildSearchParams({ title: '', myLoc: '', remote: true, company: '', days: '', sources: [] })
+        : buildSearchParams();
+      if (active.length > 1) params.set('searches', active.map(s => searchId(s.id)).join(','));
+      params.set('page', String(page));
+      const res  = await fetch(`/api/jobs?${params}`, { signal });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      totalJobs   = data.total;
+      pageSize    = data.pageSize;
+      currentPage = data.page;
+      allJobs     = data.jobs;
+      const totalPages = Math.ceil(totalJobs / pageSize);
+      if (totalPages > 1) {
+        document.getElementById('page-info').textContent = `Page ${currentPage} / ${totalPages}`;
+        document.getElementById('btn-prev').disabled = currentPage <= 1;
+        document.getElementById('btn-next').disabled = currentPage >= totalPages;
+        document.getElementById('pagination').style.display = 'flex';
       }
       document.getElementById('loading-state').style.display = 'none';
-      pushUrlState(currentPage);
+      if (historyMethod) pushUrlState(currentPage, historyMethod);
       renderCurrentView();
     } catch (err) {
       if (err?.name === 'AbortError') return;
@@ -1800,8 +1775,8 @@
   }
 
   /* ── Pagination ──────────────────────────────────────────────── */
-  document.getElementById('btn-prev').addEventListener('click', () => fetchJobs(currentPage - 1));
-  document.getElementById('btn-next').addEventListener('click', () => fetchJobs(currentPage + 1));
+  document.getElementById('btn-prev').addEventListener('click', () => fetchJobs(currentPage - 1, 'pushState'));
+  document.getElementById('btn-next').addEventListener('click', () => fetchJobs(currentPage + 1, 'pushState'));
 
   /* ── Panel wiring ────────────────────────────────────────────── */
   document.getElementById('panel-overlay').addEventListener('click', closePanel);
@@ -2185,16 +2160,17 @@
   fetchQueue();
 
   /* ── Boot ────────────────────────────────────────────────────── */
-  const bootPage = restoreFromUrl();
+  let requestedPage = restoreFromUrl();
   renderFavChips();
   syncHiddenJobs();
   fetchStats();
   // The first search needs the sources of the address and the profile's location
-  Promise.all([loadSources(), fetchConfig()]).then(() => fetchJobs(fetchJobsController ? 1 : bootPage)); // 1: a filter changed meanwhile
+  Promise.all([loadSources(), fetchConfig()]).then(() => fetchJobs(requestedPage));
   pollAutoAnalyzer();
   pollCrawlStatus();
 
   window.addEventListener('popstate', () => {
+    clearTimeout(debounceTimer);
     const page = restoreFromUrl();
     const urlSources = new URLSearchParams(location.search).get('sources');
     setSelectedProviders(urlSources ? urlSources.split(',').filter(Boolean) : []);
@@ -2203,6 +2179,6 @@
       btn.classList.toggle('active', activeSearchIds.has(id));
     });
     applySearchLock(activeSearchIds.size > 1);
-    fetchJobs(page);
+    fetchJobs(page, null);
   });
 })();

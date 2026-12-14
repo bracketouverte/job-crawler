@@ -53,7 +53,7 @@ import {
 } from "./lib/match-run.js";
 import { changeHiddenJobs } from "./lib/notifications.js";
 import { modelHealth, scoringBlockedReason, startModelHealthChecks } from "./lib/model-health.js";
-import { isCrawlerActive, runSavedSearchAnalyzerOnce } from "./lib/saved-search.js";
+import { isCrawlerActive, readSavedSearches, runSavedSearchAnalyzerOnce } from "./lib/saved-search.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -63,11 +63,10 @@ app.use(express.json({ limit: "1mb" }));
 app.use(express.static(join(__dirname, "../public")));
 
 app.get("/api/jobs", async (req, res) => {
-  const { title, myLoc, remote, days, company, sources, page, limit, favCompanies, evaluated, score, inc, exc, tiers, types } = req.query as Record<string, string>;
+  const { title, myLoc, remote, days, company, sources, page, limit, favCompanies, evaluated, score, inc, exc, tiers, types, searches } = req.query as Record<string, string>;
 
-  const pageNum = Math.max(1, parseInt(page ?? "1", 10));
+  let pageNum = Math.max(1, parseInt(page ?? "1", 10));
   const pageSize = Math.min(500, Math.max(1, parseInt(limit ?? "50", 10)));
-  const offset = (pageNum - 1) * pageSize;
 
   const analysisCache = await getAnalysisCache();
   const evaluatedOnly = evaluated === "1";
@@ -76,6 +75,20 @@ app.get("/api/jobs", async (req, res) => {
   const includeRemote = remote !== "0"; // default true; pass remote=0 to exclude
 
   const { conditions, params } = addJobFilterConditions({ title, myLocation: myLoc, includeRemote, company, sources, days, favCompanies: favList, include: inc, exclude: exc, tiers, types });
+
+  if (searches !== undefined && typeof searches !== "string") {
+    res.status(400).json({ error: "Expected comma-separated search IDs" });
+    return;
+  }
+  if (searches) {
+    const ids = searches.split(",");
+    const groups = (await readSavedSearches(join(__dirname, "../public/saved-searches.json"))).filter((s) => ids.includes(String(s.id).trim())).map((s) => {
+      const group = addJobFilterConditions({ title: s.title, myLocation: s.location, company: s.company, days: s.days, sources: s.sources });
+      params.push(...group.params);
+      return group.conditions.length ? `(${group.conditions.join(" AND ")})` : "1";
+    });
+    conditions.push(groups.length ? `(${groups.join(" OR ")})` : "0");
+  }
 
   if (evaluatedOnly) {
     conditions.push("analysis_score IS NOT NULL AND analysis_score > 0");
@@ -93,12 +106,14 @@ app.get("/api/jobs", async (req, res) => {
       db.prepare(`SELECT COUNT(*) as n FROM catalog_jobs ${where}`).get(...params) as { n: number }
     ).n;
 
+    pageNum = Math.min(pageNum, Math.max(1, Math.ceil(total / pageSize)));
+    const offset = (pageNum - 1) * pageSize;
     const jobs = db
       .prepare(
         `SELECT provider, source_key, job_id, title, location, office, employment_type,
                 compensation, department, job_url, updated_at, posted_at, first_seen_at, last_seen_at, skill_tier, employment_type_canonical, lat, lon
          FROM catalog_jobs ${where}
-         ORDER BY COALESCE(posted_at, first_seen_at) DESC
+         ORDER BY COALESCE(posted_at, first_seen_at) DESC, rowid
          LIMIT ? OFFSET ?`,
       )
       .all(...params, pageSize, offset) as JobRow[];
@@ -555,14 +570,13 @@ app.post("/api/queue/:id/retry", async (req, res) => {
     error: undefined,
     updated_at: new Date().toISOString(),
   };
-  await upsertQueueItem(reset);
-
   // Fire immediately (discord-only or full run)
-  const isDiscordOnly = item.subtasks.length === 1 && item.subtasks[0]?.id === "discord";
+  const isDiscordOnly = item.mode === "discord-only";
   if (isDiscordOnly) {
     // Let the scheduler pick it up on next tick by marking retrying with next_retry_at = now
-    await upsertQueueItem({ ...reset, status: "retrying", next_retry_at: new Date().toISOString() });
+    await upsertQueueItem({ ...reset, discord_payload: item.discord_payload ?? item.error, status: "retrying", next_retry_at: new Date().toISOString() });
   } else {
+    await upsertQueueItem(reset);
     void executeMatchRunFromInput(runIdFromItemId(item.id), item.mode);
   }
 
@@ -578,6 +592,7 @@ app.post("/api/queue/:id/stop", async (req, res) => {
     await upsertQueueItem({
       ...item,
       status: "permanent_error",
+      ...(item.mode === "discord-only" && { discord_payload: item.discord_payload ?? item.error }),
       error: "Stopped by user",
       subtasks: item.subtasks.map((s) =>
         s.status === "running" || s.status === "todo" ? { ...s, status: "error" as const, error: "Stopped" } : s,
@@ -596,8 +611,6 @@ app.post("/api/queue/:id/stop", async (req, res) => {
 app.post("/api/queue/:id/restart", async (req, res) => {
   const { id } = req.params;
   const runId = runIdFromItemId(id);
-  // Kill running process if any
-  killRun(runId);
   const items = await readQueue();
   const item = items.find((i) => i.id === id);
   if (!item) {
@@ -609,8 +622,13 @@ app.post("/api/queue/:id/restart", async (req, res) => {
   const reset = { ...item, status: "todo" as const, attempt: 1, next_retry_at: undefined, error: undefined,
     created_at: now, updated_at: now,
     subtasks: item.subtasks.map((s) => ({ ...s, status: "todo" as const, error: undefined, started_at: undefined, finished_at: undefined })) };
-  await upsertQueueItem(reset);
-  void executeMatchRunFromInput(runId, item.mode);
+  if (item.mode === "discord-only") {
+    await upsertQueueItem({ ...reset, status: "retrying", discord_payload: item.discord_payload ?? item.error, next_retry_at: now });
+  } else {
+    killRun(runId);
+    await upsertQueueItem(reset);
+    void executeMatchRunFromInput(runId, item.mode);
+  }
   res.json({ ok: true });
 });
 

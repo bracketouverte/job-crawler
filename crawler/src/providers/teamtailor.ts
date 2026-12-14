@@ -59,11 +59,11 @@ export function normalizeTeamtailorJob(sourceKey: string, item: RssItem, fetched
     provider: "teamtailor",
     source_key: sourceKey,
     job_id: id,
-    title: firstString(item.title),
-    location: formatLocation(item),
+    title: decodeXml(firstString(item.title)),
+    location: decodeXml(formatLocation(item)),
     employment_type: null,
     compensation: null,
-    department: firstString(item["tt:department"], item["teamtailor:department"], joinStrings(item.category)),
+    department: decodeXml(firstString(item["tt:department"], item["teamtailor:department"], joinStrings(item.category))),
     office: workMode(item),
     language: null,
     updated_at: parseDate(firstString(item.pubDate)),
@@ -71,6 +71,21 @@ export function normalizeTeamtailorJob(sourceKey: string, item: RssItem, fetched
     job_url: link,
     fetched_at: fetchedAt
   };
+}
+
+const xmlEntities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+
+function decodeXml(value: string | null): string | null {
+  if (value === null) return null;
+  return value.replace(/&(amp|lt|gt|quot|apos|#[0-9]+|#x[0-9a-fA-F]+);/g, (match, entity: string) => {
+    if (entity[0] !== "#") return xmlEntities[entity]!;
+    const code = entity[1] === "x" ? parseInt(entity.slice(2), 16) : Number(entity.slice(1));
+    if (code === 9 || code === 10 || code === 13 || (code >= 0x20 && code <= 0xd7ff)
+      || (code >= 0xe000 && code <= 0xfffd) || (code >= 0x10000 && code <= 0x10ffff)) {
+      return String.fromCodePoint(code);
+    }
+    return match;
+  });
 }
 
 function normalizeArray<T>(value: T | T[] | undefined): T[] {

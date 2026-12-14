@@ -190,8 +190,8 @@ export function addJobFilterConditions(
   }
 
   if (filters.favCompanies && filters.favCompanies.length > 0) {
-    const favClauses = filters.favCompanies.map(() => "LOWER(source_key) = ?");
-    conditions.push(`(${favClauses.join(" OR ")})`);
+    const companyKey = "CASE WHEN provider = 'workday' AND instr(source_key, '/') > 0 THEN substr(source_key, 1, instr(source_key, '/') - 1) ELSE source_key END";
+    conditions.push(`LOWER(${companyKey}) IN (${filters.favCompanies.map(() => "?").join(",")})`);
     for (const fc of filters.favCompanies) params.push(fc.toLowerCase());
   }
 
