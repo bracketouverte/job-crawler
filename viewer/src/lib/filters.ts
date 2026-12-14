@@ -47,8 +47,11 @@ WV West Virginia,WI Wisconsin,WY Wyoming`.split(",").map((state) => state.trim()
 // Whole words, or "FL" would find Florham Park. A longer place may still be being typed: its last word can be a beginning.
 function ftsPlace(place: string): string {
   if (place.length > 3) return `${ftsEscape(place)}*`;
-  const state = US_STATES.get(place.toUpperCase());
-  return state ? `${ftsEscape(place)} OR ${ftsEscape(state)}` : ftsEscape(place);
+  const code = place.toUpperCase();
+  const state = US_STATES.get(code);
+  if (!state) return ftsEscape(place);
+  const homonym = code === "VA" ? ' NOT "West Virginia"' : code === "WA" ? ' NOT ("Washington DC" OR "Washington D C")' : "";
+  return `${ftsEscape(place)} OR (${ftsEscape(state)}${homonym})`;
 }
 
 // Returns true when all token groups are simple single-term non-negated ANDs —
@@ -119,7 +122,7 @@ export function addJobFilterConditions(
   // Location: match jobs near myLocation OR remote jobs (if includeRemote).
   // If myLocation is empty and includeRemote is true → no filter.
   // If myLocation is set and includeRemote is false → on-site/hybrid near myLocation only.
-  const locTerms = myLocation.split(",").map((l) => l.trim()).filter(Boolean);
+  const locTerms = myLocation.split(",").map((l) => l.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")).filter(Boolean);
   if (locTerms.length > 0) {
     const isNear = "rowid IN (SELECT rowid FROM catalog_jobs_fts WHERE catalog_jobs_fts MATCH ?)";
     conditions.push(includeRemote ? `(${isNear} OR ${IS_REMOTE})` : isNear);

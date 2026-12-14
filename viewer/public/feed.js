@@ -1774,9 +1774,8 @@
       if (typeof data.scoreNotifyMinScore === 'number') scoreNotifyMinScore = data.scoreNotifyMinScore;
       // Pre-fill My location from profile if not already set by URL state
       profileLocation = data.userLocation;
-      if (profileLocation && !new URLSearchParams(location.search).has('myLoc')) {
-        document.getElementById('filter-mylocation').value = profileLocation;
-      }
+      const field = document.getElementById('filter-mylocation');
+      if (profileLocation && !field.value && !new URLSearchParams(location.search).has('myLoc')) field.value = profileLocation;
       renderCurrentView();
     } catch {}
   }
@@ -2191,7 +2190,7 @@
   syncHiddenJobs();
   fetchStats();
   // The first search needs the sources of the address and the profile's location
-  Promise.all([loadSources(), fetchConfig()]).then(() => fetchJobs(bootPage));
+  Promise.all([loadSources(), fetchConfig()]).then(() => fetchJobs(fetchJobsController ? 1 : bootPage)); // 1: a filter changed meanwhile
   pollAutoAnalyzer();
   pollCrawlStatus();
 
