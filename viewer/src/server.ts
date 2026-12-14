@@ -496,17 +496,22 @@ app.post("/api/job-parsed", async (req, res) => {
     res.status(400).json({ error: "provider, source_key, and job_id are required" });
     return;
   }
-  const job = selectJobStatement.get(provider, source_key, job_id) as JobRow | undefined;
-  if (!job) {
-    res.status(404).json({ error: "Job not found" });
-    return;
+  try {
+    const job = selectJobStatement.get(provider, source_key, job_id) as JobRow | undefined;
+    if (!job) {
+      res.status(404).json({ error: "Job not found" });
+      return;
+    }
+    const { parsed, parseError } = await loadJobPost(job);
+    if (!parsed.full_text && !hasSections(parsed)) {
+      res.status(422).json({ error: parseError ?? "The job page holds no description" });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("/api/job-parsed error:", error);
+    res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
   }
-  const { parsed, parseError } = await loadJobPost(job);
-  if (!parsed.full_text && !hasSections(parsed)) {
-    res.status(422).json({ error: parseError ?? "The job page holds no description" });
-    return;
-  }
-  res.json({ ok: true });
 });
 
 app.get("/api/enrich", async (req, res) => {

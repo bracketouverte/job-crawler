@@ -275,8 +275,8 @@ export async function loadJobPost(job: JobRow, log: (message: string) => Promise
     return { parsed: stored ?? {}, parseError: "Missing job URL" };
   }
 
-  await log(`start | url=${job.job_url}`);
   try {
+    await log(`start | url=${job.job_url}`);
     const parsed = await parseJobPost(job);
     await log(`success | provider=${parsed.provider ?? job.provider} title=${parsed.title ?? job.title ?? "n/a"}`);
     // The ad may have closed since: never replace what we have with less.
