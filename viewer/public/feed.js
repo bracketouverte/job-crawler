@@ -575,10 +575,26 @@
     const pct   = Math.round((score / 5) * 100);
     const pipeline = tag || analysis.pipeline || 'claude-ensemble';
 
-    const strengths = Array.isArray(analysis.requirement_match)
-      ? analysis.requirement_match.slice(0, 4).map(m => `${m.requirement || '—'}: ${m.profile_evidence || '—'}`)
-      : [];
-    const rawGaps = Array.isArray(analysis.gaps) ? analysis.gaps.slice(0, 4) : [];
+    const blockerQuotes = analysis.blocker_quotes;
+    function quoteHtml(quote) {
+      if (!blockerQuotes) return '';
+      return `<span class="ad-quote">${quote ? `“${esc(quote)}”` : 'No matching quote in the ad'}</span>`;
+    }
+    const evidence = blockerQuotes ? [...(analysis.evidence || [])] : [];
+    for (const item of (blockerQuotes && analysis.requirement_match) || []) {
+      const index = evidence.findIndex(e => e.requirement === item.requirement);
+      if (index === -1) evidence.push(item);
+      else if (!evidence[index].ad_quote && item.ad_quote) evidence[index] = item;
+    }
+    const evidenceHtml = evidence.length ? `
+      <section class="panel-section">
+        <div class="panel-section-label">Requirement evidence</div>
+        <ul class="bullet-list">${evidence.map(item => `<li><span class="gap-content">
+          ${esc(item.requirement)}${quoteHtml(item.ad_quote)}
+          ${item.fit || item.strength || item.profile_evidence ? `<span class="gap-mitigation">${esc([item.fit || item.strength, item.profile_evidence].filter(Boolean).join(' · '))}</span>` : ''}
+        </span></li>`).join('')}</ul>
+      </section>` : '';
+    const rawGaps = Array.isArray(analysis.gaps) ? (blockerQuotes ? analysis.gaps : analysis.gaps.slice(0, 4)) : [];
     const gaps = rawGaps.map(g => (typeof g === 'string' ? { gap: g, severity: null, mitigation: '' } : g));
     const blockers = Array.isArray(analysis.blockers) ? analysis.blockers : [];
 
@@ -656,8 +672,8 @@
       </section>` : '';
 
     const allGapsEnhanced = [
-      ...gaps.map(g => ({ text: g.gap, severity: g.severity || null, mitigation: g.mitigation || '', blocker: false })),
-      ...blockers.map(b => ({ text: typeof b === 'string' ? b : (b.gap || String(b)), severity: 'blocker', mitigation: '', blocker: true })),
+      ...gaps.map(g => ({ text: g.gap, quote: g.ad_quote, severity: g.severity || null, mitigation: g.mitigation || '', blocker: false })),
+      ...blockers.map(b => ({ text: typeof b === 'string' ? b : (b.gap || String(b)), quote: blockerQuotes && Object.hasOwn(blockerQuotes, b) && blockerQuotes[b], severity: 'blocker', mitigation: '', blocker: true })),
     ];
     const gapsEnhancedHtml = allGapsEnhanced.length ? `
       <section class="panel-section">
@@ -666,7 +682,7 @@
           ${allGapsEnhanced.map(g => {
             const sevAttr = g.severity ? ` data-severity="${esc(g.severity)}"` : '';
             const mit = g.mitigation ? `<span class="gap-mitigation">${esc(g.mitigation)}</span>` : '';
-            return `<li${sevAttr}><span class="gap-content">${esc(g.text)}${mit}</span></li>`;
+            return `<li${sevAttr}><span class="gap-content">${esc(g.text)}${quoteHtml(g.quote)}${mit}</span></li>`;
           }).join('')}
         </ul>
       </section>` : '';
@@ -703,6 +719,7 @@
           <p style="font-size:13px;line-height:1.55;color:var(--ink-2);margin:0;">${esc(analysis.role_summary.tldr)}</p>
         </section>` : ''}
         ${scorecardHtml}
+        ${evidenceHtml}
         ${toolMatchHtml}
         ${gapsEnhancedHtml}
         ${standoutHtml}

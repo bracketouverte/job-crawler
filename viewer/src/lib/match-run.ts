@@ -358,6 +358,7 @@ export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: M
         job_url: job.job_url,
         url: job.job_url,
         jd_text: buildJdText(parsed, job),
+        ad_text: parsed.full_text ?? "",
         parse_error: parseError,
         company_context: companyContext,
       }),

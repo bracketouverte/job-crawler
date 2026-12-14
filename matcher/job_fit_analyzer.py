@@ -16,6 +16,7 @@ import random
 import requests
 
 try:
+    from ad_quotes import add_gap_once, normalize_quote_items, posting_quote_source
     from matching_intelligence import (
         build_match_context,
         build_match_context_from_profile_data,
@@ -25,6 +26,7 @@ try:
     from profile_source import load_profile
     from model_pool import POOL, InvalidAnswer, ModelUnavailable, check_analysis, read_content, with_fallbacks
 except ImportError:  # pragma: no cover - package import path
+    from .ad_quotes import add_gap_once, normalize_quote_items, posting_quote_source
     from .matching_intelligence import (
         build_match_context,
         build_match_context_from_profile_data,
@@ -241,7 +243,8 @@ Check D — Geographic eligibility:
   }},
   "evidence": [
     {{
-      "requirement": "Exigence JD",
+      "requirement": "SQL experience",
+      "ad_quote": "You will analyze customer data with SQL.",
       "profile_evidence": "Explicit evidence from the profile",
       "fit": "strong",
       "source": "cv.md",
@@ -251,6 +254,7 @@ Check D — Geographic eligibility:
   "requirement_match": [
     {{
       "requirement": "5+ years PM in SaaS or fintech",
+      "ad_quote": "You bring five years of product management experience in SaaS or fintech.",
       "profile_evidence": "10+ years PM in SaaS, ex full-stack dev, complex integrations",
       "strength": "strong",
       "gap_type": "none",
@@ -259,6 +263,7 @@ Check D — Geographic eligibility:
     }},
     {{
       "requirement": "payroll domain experience",
+      "ad_quote": "Payroll experience is preferred.",
       "profile_evidence": "",
       "strength": "weak",
       "gap_type": "adjacent_only",
@@ -277,6 +282,7 @@ Check D — Geographic eligibility:
   "gaps": [
     {{
       "gap": "No direct payroll background",
+      "ad_quote": "Payroll experience is preferred.",
       "severity": "medium",
       "blocker": false,
       "mitigation": "Adjacent regulated-environment experience"
@@ -285,7 +291,7 @@ Check D — Geographic eligibility:
   "standout_differentiator": "The strongest differentiator versus market peers",
   "forces": ["force1", "force2", "force3"],
   "faiblesses": ["faiblesse1", "faiblesse2", "faiblesse3"],
-  "blockers": ["blocker1"],
+  "blockers": [{{"text": "Outside hiring region", "ad_quote": "Applicants must live in Europe."}}],
   "verdict": "yes / no / with_adjustments",
   "posting_legitimacy": {{
     "assessment": "high_confidence",
@@ -295,6 +301,7 @@ Check D — Geographic eligibility:
 }}
 
 Rules:
+- ad_quote = the exact sentence of the ad that states the requirement this item is about; "" if the ad does not state it. Keep excerpts under 200 characters.
 - Return valid JSON only.
 - Every scorecard.*.score must be a number from 1.0 to 5.0.
 - If information is missing, use 3.0 and explain uncertainty in `reason`.
@@ -458,6 +465,7 @@ def normalize_analysis_result(result):
             if importance not in {"must_have", "important", "nice_to_have"}:
                 importance = "important"
             normalized_evidence.append({
+                "ad_quote": item.get("ad_quote", ""),
                 "requirement": sanitize_text(item.get("requirement", "")),
                 "profile_evidence": sanitize_text(item.get("profile_evidence", "")),
                 "fit": fit,
@@ -478,6 +486,7 @@ def normalize_analysis_result(result):
             if gap_type not in {"none", "adjacent_only", "direct_gap", "unknown"}:
                 gap_type = "unknown"
             normalized_requirement_match.append({
+                "ad_quote": item.get("ad_quote", ""),
                 "requirement": sanitize_text(item.get("requirement", "")),
                 "profile_evidence": sanitize_text(item.get("profile_evidence", "")),
                 "strength": strength,
@@ -515,6 +524,7 @@ def normalize_analysis_result(result):
             if severity not in {"low", "medium", "high"}:
                 severity = "medium"
             normalized_gaps.append({
+                "ad_quote": item.get("ad_quote", ""),
                 "gap": sanitize_text(item.get("gap", "")),
                 "severity": severity,
                 "blocker": bool(item.get("blocker", False)),
@@ -545,6 +555,7 @@ def normalize_analysis_result(result):
             "tldr": sanitize_text(role_summary.get("tldr", "")),
         },
         "evidence": normalized_evidence,
+        "blocker_quotes": result.get("_quotes", {}).get("blockers", {}),
         "requirement_match": normalized_requirement_match,
         "tool_match": normalized_tool_match,
         "gaps": normalized_gaps,
@@ -573,12 +584,6 @@ def remove_incompatible_location_false_positives(analysis):
         item for item in analysis.get("gaps", [])
         if not any(term in str(item.get("gap", "")).lower() for term in location_terms)
     ]
-
-
-def add_gap_once(analysis, gap):
-    existing = {str(item.get("gap", "")).strip().lower() for item in analysis.get("gaps", []) if isinstance(item, dict)}
-    if str(gap.get("gap", "")).strip().lower() not in existing:
-        analysis.setdefault("gaps", []).append(gap)
 
 
 def _enforce_hard_blocker_guardrail(analysis):
@@ -613,10 +618,13 @@ def _enforce_hard_blocker_guardrail(analysis):
                 + " [Guardrail] Hard requirement with no CV evidence and no mitigation path — capped at 2.5."
             ).strip()
         blocker_text = f"Hard requirement unmet: {item.get('requirement', 'required experience')} — no direct evidence in profile."
+        quote = item.get("ad_quote", "")
         if not any(blocker_text.lower()[:40] in str(b).lower() for b in analysis.get("blockers", [])):
             analysis.setdefault("blockers", []).append(blocker_text)
+            analysis.setdefault("blocker_quotes", {})[blocker_text] = quote
         add_gap_once(analysis, {
             "gap": blocker_text,
+            "ad_quote": quote,
             "severity": "high",
             "blocker": True,
             "mitigation": "",
@@ -711,8 +719,10 @@ def _remove_softened_tool_blockers(analysis, jd_text):
 
     analysis["blockers"] = kept_blockers
     for b in demoted:
+        gap_text = str(b).replace("Unmet hard requirement: ", "Tool ramp-up: ").replace("Hard requirement unmet: ", "Tool ramp-up: ")
         add_gap_once(analysis, {
-            "gap": str(b).replace("Unmet hard requirement: ", "Tool ramp-up: ").replace("Hard requirement unmet: ", "Tool ramp-up: "),
+            "gap": gap_text,
+            "ad_quote": analysis.get("blocker_quotes", {}).get(b, ""),
             "severity": "low",
             "blocker": False,
             "mitigation": "JD uses softening language ('tools like X') — direct tool experience not strictly required.",
@@ -852,17 +862,17 @@ def apply_match_guardrails(analysis, match_context):
     return analysis
 
 
-def calculate_fit(jd_text, system_prompt, api_key, models, job_label=None, profile_text="", pipeline_tag="maverick"):
+def calculate_fit(jd_text, system_prompt, api_key, models, job_label=None, profile_text="", pipeline_tag="maverick", ad_text=None):
     """Scores with the first of `models` that gives a valid answer."""
     for model in models:
-        analysis = _fit_with_model(jd_text, system_prompt, api_key, model, job_label, profile_text, pipeline_tag)
+        analysis = _fit_with_model(jd_text, system_prompt, api_key, model, job_label, profile_text, pipeline_tag, ad_text)
         if not analysis.get("erreur"):
             analysis["models"] = {"scorers": [model], "synthesizer": None}
             break
     return analysis
 
 
-def _fit_with_model(jd_text, system_prompt, api_key, model, job_label, profile_text, pipeline_tag):
+def _fit_with_model(jd_text, system_prompt, api_key, model, job_label, profile_text, pipeline_tag, ad_text=None):
     """Calls the NVIDIA NIM API to compute job fit."""
     match_context = build_match_context(jd_text, profile_text)
     match_context["_jd_text"] = jd_text
@@ -900,7 +910,7 @@ def _fit_with_model(jd_text, system_prompt, api_key, model, job_label, profile_t
 
             result = response.json()
             # Before normalization, which fills every missing score with a neutral one
-            parsed = check_analysis(extract_json_payload(content))
+            parsed = check_analysis(normalize_quote_items(extract_json_payload(content), jd_text if ad_text is None else ad_text))
             parsed["_pipeline_tag"] = pipeline_tag
             normalized = apply_match_guardrails(normalize_analysis_result(parsed), match_context)
             if job_label:
@@ -1144,7 +1154,8 @@ def process_batch(input_file, output_file, system_prompt, api_key, models, dry_r
                 }), match_context)
                 log_progress(f"[batch] {job_label} | dry-run | score={analysis.get('score', 0)}")
             else:
-                analysis = calculate_fit(jd_text, system_prompt, api_key, models, job_label=job_label, profile_text=profile_text, pipeline_tag=pipeline_tag)
+                analysis = calculate_fit(jd_text, system_prompt, api_key, models, job_label=job_label, profile_text=profile_text,
+                                         pipeline_tag=pipeline_tag, ad_text=posting_quote_source(record))
 
             status = "ok" if not analysis.get("erreur") else "error"
             if status == "ok":

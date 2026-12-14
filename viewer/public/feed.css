@@ -1122,7 +1122,13 @@ body {
 .gap-list li[data-severity="blocker"]::before { background: var(--danger); opacity: 1; width: 18px; }
 .gap-list li[data-severity="high"]::before    { background: var(--danger); opacity: 0.9; }
 .gap-list li[data-severity="medium"]::before  { background: #d97706; opacity: 0.8; }
-.gap-content { display: flex; flex-direction: column; gap: 3px; }
+.gap-content { display: flex; flex-direction: column; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.ad-quote {
+  border-left: 2px solid var(--line);
+  padding-left: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
 .gap-mitigation {
   font-size: 11.5px;
   color: var(--muted);
