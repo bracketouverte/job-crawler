@@ -215,6 +215,11 @@ export function hasSections(parsed: ParsedJobPost): boolean {
   return Boolean(parsed.responsibilities?.length && parsed.requirements_summary?.length);
 }
 
+export function publicationDate(parsed: ParsedJobPost, job: JobRow): string | null {
+  // The Greenhouse parser substitutes updated_at when first_published is missing.
+  return job.provider === "greenhouse" ? job.posted_at : parsed.posted_datetime ?? job.posted_at;
+}
+
 export function buildJdText(parsed: ParsedJobPost, job: JobRow): string {
   const responsibilities = Array.isArray(parsed.responsibilities) ? parsed.responsibilities : [];
   const requirements = Array.isArray(parsed.requirements_summary) ? parsed.requirements_summary : [];
@@ -239,7 +244,7 @@ export function buildJdText(parsed: ParsedJobPost, job: JobRow): string {
   add("Employment type", parsed.employment_type ?? job.employment_type);
   add("Workplace type", parsed.workplace_type);
   add("Compensation", isRealCompensation(parsed.compensation) ? parsed.compensation : sanitizeJob(job).compensation);
-  add("Posted datetime", parsed.posted_datetime ?? job.posted_at ?? job.updated_at ?? job.first_seen_at);
+  add("Posted datetime", publicationDate(parsed, job));
   add("JD concepts", concepts.join(", "));
   add("Technical tools mentioned", technicalTools.join(", "));
 
@@ -348,7 +353,7 @@ export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: M
         employment_type: parsed.employment_type ?? job.employment_type,
         compensation: isRealCompensation(parsed.compensation) ? parsed.compensation : sanitizeJob(job).compensation,
         workplace_type: parsed.workplace_type,
-        posted_datetime: parsed.posted_datetime ?? job.posted_at ?? job.updated_at ?? job.first_seen_at,
+        posted_datetime: publicationDate(parsed, job),
         responsibilities: parsed.responsibilities ?? [],
         requirements_summary: parsed.requirements_summary ?? [],
         must_have_requirements: parsed.must_have_requirements ?? parsed.requirements_summary ?? [],

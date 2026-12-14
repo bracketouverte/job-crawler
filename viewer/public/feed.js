@@ -182,13 +182,18 @@
   }
 
   /* ── Age badge ───────────────────────────────────────────────── */
-  function ageBadgeHtml(dateStr) {
-    if (!dateStr) return '<span class="ats-pill">unknown</span>';
-    const dt = new Date(dateStr);
-    const days = Math.floor((Date.now() - dt.getTime()) / 86400000);
-    const label = days === 0 ? 'today' : days === 1 ? '1d ago' : `${days}d ago`;
+  function ageBadgeHtml(job) {
+    const tip = [
+      `Posted: ${job.posted_at || 'unknown'}`,
+      `First seen: ${job.first_seen_at || 'unknown'}`,
+      `Last seen online: ${job.last_seen_at || 'unknown'}`,
+    ].join('\n');
+    const time = Date.parse(job.posted_at || job.first_seen_at);
+    if (Number.isNaN(time)) return `<span class="ats-pill" title="${esc(tip)}">unknown</span>`;
+    const days = Math.floor((Date.now() - time) / 86400000);
+    const age = days === 0 ? 'today' : `${days}d ago`;
+    const label = `${job.posted_at ? 'Posted' : 'First seen'} ${age}`;
     const color = days <= 3 ? '#16a34a' : days <= 14 ? '#d97706' : '#b91c1c';
-    const tip = dt.toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
     return `<span class="ats-pill" style="color:${color};border-color:${color}22;background:${color}0d;" title="${esc(tip)}">${label}</span>`;
   }
 
@@ -403,7 +408,7 @@
                 ${jdMeta ? `${jdMeta}<span class="dot"></span>` : ''}
                 <span class="ats-pill">${esc(job.provider || '—')}</span>
                 <span class="dot"></span>
-                ${ageBadgeHtml(job.posted_at || job.first_seen_at)}
+                ${ageBadgeHtml(job)}
               </div>
             </div>
           </div>
