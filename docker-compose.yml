@@ -102,10 +102,13 @@ services:
       - ./crawler/output:/app/output
       - ./crawler/state:/app/state
     command:
+      # Without Workday: it refuses a crawl of its whole list. Its jobs come from Fantastic.jobs for now.
+      - --providers
+      - ashby,bamboohr,greenhouse,icims,lever,smartrecruiters,teamtailor,workable
       - --concurrency
       - "8"
       - --provider-concurrency
-      - ashby=1,workday=4,lever=3,teamtailor=2,bamboohr=3,greenhouse=6,workable=2,smartrecruiters=2
+      - ashby=1,lever=3,teamtailor=2,bamboohr=3,greenhouse=6,workable=1,smartrecruiters=2
       - --timeout-ms
       - "30000"
       - --retries

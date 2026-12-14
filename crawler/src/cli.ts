@@ -44,7 +44,7 @@ async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
   const selectedProviders = parseProviderList(options.providers);
 
-  if (selectedProviders.includes("workday") && options.sample === undefined) {
+  if (options.sample === undefined) {
     try {
       await importFantasticJobs(options.catalogDbFile, dirname(options.catalogDbFile));
     } catch (err) {
