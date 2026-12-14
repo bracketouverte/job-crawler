@@ -215,3 +215,79 @@ test("Teamtailor gives every place and the work mode", () => {
   const department: Record<string, unknown> = { "tt:department": "Product" };
   assert.equal(normalizeTeamtailorJob("acme", { title: "PM", guid: "1", ...department }, fetchedAt).department, "Product");
 });
+
+test("Ashby combines visible salary tiers and lists secondary locations", () => {
+  const salary = { compensationType: "Salary", interval: "1 YEAR", currencyCode: "USD", minValue: 125000, maxValue: 140000 };
+  const input = {
+    location: "London", secondaryLocations: [{ location: "Berlin" }, { location: "London" }],
+    workplaceType: "", isRemote: true,
+    compensation: { compensationTiers: [
+      { components: [{ ...salary, compensationType: "Bonus", minValue: 5000 }, salary] },
+      { components: [{ ...salary, maxValue: 141000 }, { ...salary, currencyCode: "EUR", minValue: 80000 }] }
+    ] }
+  };
+  const job = normalizeAshbyJob("acme", input, fetchedAt);
+  assert.equal(job.compensation, "USD 125000 - 141000 per year");
+  assert.equal(job.location, "London; Berlin");
+  assert.equal(job.office, "Remote");
+  const hidden = normalizeAshbyJob("acme", {
+    ...input, workplaceType: "Hybrid", shouldDisplayCompensationOnJobPostings: false
+  }, fetchedAt);
+  assert.equal(hidden.office, "Hybrid");
+  assert.equal(hidden.compensation, null);
+});
+
+test("Greenhouse separates publication from updates and reads cents before metadata", () => {
+  const job = normalizeGreenhouseJob("acme", {
+    first_published: "2024-05-07", updated_at: "2026-10-22",
+    pay_input_ranges: [{ min_cents: 5900, max_cents: 8850, currency_type: "USD", title: "Compensation Range" }],
+    metadata: [
+      { name: "Compensation Range Type", value: "Hourly" },
+      { name: "Compensation Range", value: { unit: "USD", min_value: "60.0" } }
+    ]
+  }, fetchedAt);
+  assert.equal(job.posted_at, "2024-05-07");
+  assert.equal(job.updated_at, "2026-10-22");
+  assert.equal(job.compensation, "USD 59 - 88.5 per hour");
+  assert.equal(normalizeGreenhouseJob("acme", { updated_at: "2026-10-22" }, fetchedAt).posted_at, null);
+});
+
+test("Greenhouse never reports salary labels as amounts", () => {
+  for (const value of ["Hourly", "Posting Salary Range (USD)", null, { min_value: "75000" }, { unit: "USD" }]) {
+    const metadata = [{ name: "Posting Salary Range (USD)", value }];
+    assert.equal(normalizeGreenhouseJob("acme", { metadata }, fetchedAt).compensation, null);
+  }
+});
+
+test("Lever uses all locations and ignores unspecified workplace type", () => {
+  const job = normalizeLeverJob("acme", {
+    categories: { location: "Chicago, IL", allLocations: ["Chicago, IL", "Detroit, MI"] },
+    salaryRange: { max: 81600, currency: "EUR", interval: "per-year-salary" },
+    workplaceType: "unspecified"
+  }, fetchedAt);
+  assert.equal(job.location, "Chicago, IL; Detroit, MI");
+  assert.equal(job.compensation, "EUR 81600 per year");
+  assert.equal(job.office, null);
+});
+
+test("SmartRecruiters identifies hybrid jobs", () => {
+  const job = normalizeSmartRecruitersJob("acme", { location: { remote: false, hybrid: true } }, fetchedAt);
+  assert.equal(job.office, "Hybrid");
+});
+
+test("Greenhouse reads currency ranges without inventing a pay period", () => {
+  const range = { name: "Desired Salary Range", value: { unit: "USD", min_value: "75000.0", max_value: "90000.0" } };
+  const job = normalizeGreenhouseJob("acme", { metadata: [range] }, fetchedAt);
+  assert.equal(job.compensation, "USD 75000 - 90000");
+  const metadata = [range, { name: "Compensation Range Type", value: "Annually" }];
+  assert.equal(normalizeGreenhouseJob("acme", { metadata }, fetchedAt).compensation, "USD 75000 - 90000 per year");
+});
+
+test("Ashby keeps only amounts in the first salary period", () => {
+  for (const unit of ["MONTH", "WEEK", "DAY"]) {
+    const salary = { compensationType: "Salary", interval: "1 " + unit, currencyCode: "USD", minValue: 1000 };
+    const compensation = { summaryComponents: [salary, { ...salary, interval: "1 YEAR", maxValue: 120000 }] };
+    const job = normalizeAshbyJob("acme", { compensation }, fetchedAt);
+    assert.equal(job.compensation, `USD 1000 per ${unit.toLowerCase()}`);
+  }
+});

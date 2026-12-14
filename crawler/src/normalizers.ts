@@ -88,6 +88,36 @@ export function joinStrings(values: unknown, separator = ", "): string | null {
   return strings.length > 0 ? strings.join(separator) : null;
 }
 
+export type SalaryRange = {
+  currency?: string | null;
+  min?: number | null;
+  max?: number | null;
+  interval?: string | null;
+};
+
+export function formatCompensation(ranges: SalaryRange[]): string | null {
+  let currency: string | undefined;
+  let period: string | undefined;
+  const amounts: number[] = [];
+  for (const range of ranges) {
+    const code = typeof range.currency === "string" ? range.currency.trim() : null;
+    const values = [range.min, range.max].filter((n): n is number => Number.isFinite(n));
+    if (!code || !values.length) continue;
+
+    const interval = range.interval?.toLowerCase().replace(/\bannual(?:ly)?\b/, "year").replace(/\bdaily\b/, "day");
+    const current = interval?.match(/\b(year|month|week|day|hour)(?:ly)?\b/)?.[1];
+    if (currency && (code !== currency || current !== period)) continue;
+    currency = code;
+    period = current;
+    amounts.push(...values);
+  }
+  if (!currency) return null;
+  const min = Math.min(...amounts);
+  const max = Math.max(...amounts);
+  const amount = min === max ? String(min) : `${min} - ${max}`;
+  return `${currency} ${amount}${period ? ` per ${period}` : ""}`;
+}
+
 export function compactObjectStrings(values: unknown): string | null {
   if (!values || typeof values !== "object") {
     return asString(values);
