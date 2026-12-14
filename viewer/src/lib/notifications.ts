@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import type { HiddenJobsState, ScoreNotificationsState } from "./types.js";
 import {
   HIDDEN_JOBS_PATH,
@@ -116,19 +116,33 @@ export async function notifyDiscordForScore(row: Record<string, unknown>, runId:
 }
 
 export async function readHiddenJobs(): Promise<Set<string>> {
+  let raw: string;
   try {
-    const raw = await readFile(HIDDEN_JOBS_PATH, "utf8");
-    const parsed = JSON.parse(raw) as Partial<HiddenJobsState>;
-    return new Set(Array.isArray(parsed.hidden) ? parsed.hidden.filter((key): key is string => typeof key === "string") : []);
-  } catch {
-    return new Set();
+    raw = await readFile(HIDDEN_JOBS_PATH, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Set();
+    throw error;
   }
+  // A damaged file must not pass for an empty list: the next change would overwrite it
+  const parsed = JSON.parse(raw) as Partial<HiddenJobsState> | null;
+  if (!Array.isArray(parsed?.hidden)) throw new Error(`${HIDDEN_JOBS_PATH} holds no list of hidden jobs`);
+  return new Set(parsed.hidden.filter((key): key is string => typeof key === "string"));
 }
 
-export async function writeHiddenJobs(hidden: Set<string>): Promise<void> {
-  await writeFile(
-    HIDDEN_JOBS_PATH,
-    `${JSON.stringify({ hidden: [...hidden].sort(), updated_at: new Date().toISOString() }, null, 2)}\n`,
-    "utf8",
-  );
+// Read-modify-write on a single file: one change at a time, or concurrent ones get lost
+let lastHiddenChange: Promise<unknown> = Promise.resolve();
+
+export function changeHiddenJobs(add: string[], remove: string[]): Promise<Set<string>> {
+  const result = lastHiddenChange.then(async () => {
+    const hidden = await readHiddenJobs();
+    if (add.length === 0 && remove.length === 0) return hidden;
+    for (const key of add) hidden.add(key);
+    for (const key of remove) hidden.delete(key);
+    const tmp = `${HIDDEN_JOBS_PATH}.tmp`;
+    await writeFile(tmp, `${JSON.stringify({ hidden: [...hidden].sort(), updated_at: new Date().toISOString() }, null, 2)}\n`, "utf8");
+    await rename(tmp, HIDDEN_JOBS_PATH);
+    return hidden;
+  });
+  lastHiddenChange = result.catch(() => {});
+  return result;
 }

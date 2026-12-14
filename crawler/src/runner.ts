@@ -32,7 +32,6 @@ type WorkItem = {
   provider: Provider;
   source: SourceEntry;
   urlTemplate?: string;
-  jobIdTemplate?: string;
 };
 
 export async function runCrawler(options: RunOptions): Promise<CrawlReport> {
@@ -64,8 +63,7 @@ export async function runCrawler(options: RunOptions): Promise<CrawlReport> {
       providerItems.push({
         provider,
         source,
-        urlTemplate: sourceFile.url_template,
-        jobIdTemplate: sourceFile.jobid_template
+        urlTemplate: sourceFile.url_template
       });
     }
     itemsByProvider.set(provider, providerItems);
@@ -125,7 +123,6 @@ export async function runCrawler(options: RunOptions): Promise<CrawlReport> {
             fetchedAt: () => fetchedAt,
             maxJobsPerSource: options.maxJobsPerSource,
             urlTemplate: item.urlTemplate,
-            jobIdTemplate: item.jobIdTemplate,
             markIncomplete: (reason) => {
               complete = false;
               console.error(JSON.stringify({ event: "incomplete", provider: item.provider, source_key: key, reason }));

@@ -211,7 +211,7 @@ export function persistParsedMetadata(job: JobRow, parsed: ParsedJobPost): void 
   }
 }
 
-function hasSections(parsed: ParsedJobPost): boolean {
+export function hasSections(parsed: ParsedJobPost): boolean {
   return Boolean(parsed.responsibilities?.length && parsed.requirements_summary?.length);
 }
 
@@ -260,6 +260,38 @@ export function buildJdText(parsed: ParsedJobPost, job: JobRow): string {
   return sections.join("\n\n");
 }
 
+type LoadedJobPost = { parsed: ParsedJobPost; parseError: string | null };
+
+/** The ad from the catalogue when its whole text is there, otherwise from its page. */
+export async function loadJobPost(job: JobRow, log: (message: string) => Promise<void> = async () => {}): Promise<LoadedJobPost> {
+  const stored = job.parsed_jd ? (() => { try { return JSON.parse(job.parsed_jd) as ParsedJobPost; } catch { return null; } })() : null;
+  // Ads stored before full_text existed hold extracts only: read those again.
+  if (stored?.full_text) {
+    await log("cached");
+    return { parsed: stored, parseError: null };
+  }
+  if (!job.job_url) {
+    await log("failed | Missing job URL");
+    return { parsed: stored ?? {}, parseError: "Missing job URL" };
+  }
+
+  try {
+    await log(`start | url=${job.job_url}`);
+    const parsed = await parseJobPost(job);
+    await log(`success | provider=${parsed.provider ?? job.provider} title=${parsed.title ?? job.title ?? "n/a"}`);
+    // The ad may have closed since: never replace what we have with less.
+    if (stored && (!parsed.full_text || (hasSections(stored) && !hasSections(parsed)))) {
+      return { parsed: stored, parseError: null };
+    }
+    persistParsedMetadata(job, parsed);
+    return { parsed, parseError: null };
+  } catch (error) {
+    const parseError = error instanceof Error ? error.message : String(error);
+    await log(`failed | ${parseError}`);
+    return { parsed: stored ?? {}, parseError };
+  }
+}
+
 const PARSE_CONCURRENCY = 6;
 
 export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: MatchRunManifest): Promise<MatchRunManifest> {
@@ -268,7 +300,7 @@ export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: M
   // Parse all jobs concurrently with a concurrency cap, preserving original order.
   let active = 0;
   let next = 0;
-  const results: { parsed: ParsedJobPost; parseError: string | null }[] = new Array(jobs.length);
+  const results: LoadedJobPost[] = new Array(jobs.length);
 
   await new Promise<void>((resolve) => {
     const trySchedule = (): void => {
@@ -278,38 +310,9 @@ export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: M
         const jobLabel = `${companyName(job)} | ${job.title ?? job.job_id}`;
         active++;
 
-        const storedParsed = job.parsed_jd ? (() => { try { return JSON.parse(job.parsed_jd) as ParsedJobPost; } catch { return null; } })() : null;
-        // Ads stored before full_text existed hold extracts only: read those again.
-        const cachedParsed = storedParsed?.full_text ? storedParsed : null;
-
-        const task: Promise<void> = cachedParsed
-          ? appendMatchRunLog(runId, `[parse] ${jobLabel} | cached`).then(() => {
-              results[idx] = { parsed: cachedParsed, parseError: null };
-            })
-          : job.job_url
-          ? appendMatchRunLog(runId, `[parse] ${jobLabel} | start | url=${job.job_url}`)
-              .then(() => parseJobPost(job))
-              .then(async (parsed) => {
-                await appendMatchRunLog(
-                  runId,
-                  `[parse] ${jobLabel} | success | provider=${parsed.provider ?? job.provider} title=${parsed.title ?? job.title ?? "n/a"}`,
-                );
-                // The ad may have closed since: never replace what we have with less.
-                if (storedParsed && (!parsed.full_text || (hasSections(storedParsed) && !hasSections(parsed)))) {
-                  results[idx] = { parsed: storedParsed, parseError: null };
-                  return;
-                }
-                persistParsedMetadata(job, parsed);
-                results[idx] = { parsed, parseError: null };
-              })
-              .catch(async (error) => {
-                const parseError = error instanceof Error ? error.message : String(error);
-                await appendMatchRunLog(runId, `[parse] ${jobLabel} | failed | ${parseError}`);
-                results[idx] = { parsed: storedParsed ?? {}, parseError };
-              })
-          : appendMatchRunLog(runId, `[parse] ${jobLabel} | failed | Missing job URL`).then(() => {
-              results[idx] = { parsed: storedParsed ?? {}, parseError: "Missing job URL" };
-            });
+        const task = loadJobPost(job, (message) => appendMatchRunLog(runId, `[parse] ${jobLabel} | ${message}`)).then((result) => {
+          results[idx] = result;
+        });
 
         task.then(() => {
           active--;

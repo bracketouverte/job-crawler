@@ -45,18 +45,17 @@ type SmartRecruitersJob = {
 };
 
 const defaultUrlTemplate = "https://api.smartrecruiters.com/v1/companies/{identifier}/postings/";
-const defaultJobIdTemplate = "https://jobs.smartrecruiters.com/{identifier}/{job_id}";
+const jobUrlTemplate = "https://jobs.smartrecruiters.com/{identifier}/{job_id}";
 
 export const smartrecruitersCrawler: ProviderCrawler = {
   provider: "smartrecruiters",
   async crawl(source: SourceEntry, context: CrawlContext): Promise<NormalizedJob[]> {
     const { identifier } = source as IdentifierSource;
     const urlTemplate = context.urlTemplate ?? defaultUrlTemplate;
-    const jobIdTemplate = context.jobIdTemplate ?? defaultJobIdTemplate;
     const fetchedAt = context.fetchedAt();
     const jobs = await fetchSmartRecruitersJobs(identifier, urlTemplate, context);
 
-    return jobs.map((job) => normalizeSmartRecruitersJob(identifier, job, fetchedAt, jobIdTemplate));
+    return jobs.map((job) => normalizeSmartRecruitersJob(identifier, job, fetchedAt));
   }
 };
 
@@ -91,8 +90,7 @@ function smartRecruitersJobId(job: SmartRecruitersJob): string {
 export function normalizeSmartRecruitersJob(
   sourceKey: string,
   job: SmartRecruitersJob,
-  fetchedAt: string,
-  jobIdTemplate = defaultJobIdTemplate
+  fetchedAt: string
 ): NormalizedJob {
   const id = smartRecruitersJobId(job);
   const postedAt = firstString(job.releasedDate, job.createdOn);
@@ -110,7 +108,7 @@ export function normalizeSmartRecruitersJob(
     language: firstString(job.language),
     updated_at: firstString(job.updatedDate, postedAt),
     posted_at: postedAt,
-    job_url: firstString(job.postingUrl, job.applyUrl) ?? renderTemplate(jobIdTemplate, { identifier: sourceKey, job_id: id, id }),
+    job_url: firstString(job.postingUrl, job.applyUrl) ?? renderTemplate(jobUrlTemplate, { identifier: sourceKey, job_id: id }),
     fetched_at: fetchedAt
   };
 }
