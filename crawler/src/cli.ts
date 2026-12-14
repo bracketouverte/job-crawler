@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { unlink } from "node:fs/promises";
 import { dirname } from "node:path";
+import { importFantasticJobs } from "./fantastic-jobs.js";
 import { runCrawler } from "./runner.js";
 import { parseProviderList } from "./source-loader.js";
 import { appendTrendEntry } from "./trend-log.js";
@@ -42,6 +43,14 @@ const defaults: CliOptions = {
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
   const selectedProviders = parseProviderList(options.providers);
+
+  if (selectedProviders.includes("workday") && options.sample === undefined) {
+    try {
+      await importFantasticJobs(options.catalogDbFile, dirname(options.catalogDbFile));
+    } catch (err) {
+      console.error(`[fantastic-jobs] failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 
   const report = await runCrawler({
     sourcesDir: options.sources,

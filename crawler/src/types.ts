@@ -46,6 +46,8 @@ export type NormalizedJob = {
   job_url: string | null;
   fetched_at: string;
   skill_tier?: string | null;
+  /** The ad itself, in the form the viewer stores it (ParsedJobPost). */
+  parsed_jd?: Record<string, unknown> | null;
 };
 
 export type CrawlFailure = {

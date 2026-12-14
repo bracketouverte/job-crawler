@@ -75,6 +75,7 @@ export class CatalogStore {
     this.ensureColumn("catalog_jobs", "employment_type_canonical", "TEXT");
     this.ensureColumn("catalog_jobs", "lat", "REAL");
     this.ensureColumn("catalog_jobs", "lon", "REAL");
+    this.ensureColumn("catalog_jobs", "parsed_jd", "TEXT");
 
     this.upsertOne = this.db.prepare(`
       INSERT INTO catalog_jobs (
@@ -99,7 +100,8 @@ export class CatalogStore {
         skill_tier,
         employment_type_canonical,
         lat,
-        lon
+        lon,
+        parsed_jd
       ) VALUES (
         @provider,
         @source_key,
@@ -122,15 +124,18 @@ export class CatalogStore {
         @skill_tier,
         @employment_type_canonical,
         @lat,
-        @lon
+        @lon,
+        @parsed_jd
       )
       ON CONFLICT(provider, source_key, job_id) DO UPDATE SET
         title = excluded.title,
-        location = excluded.location,
+        -- Workday's own list says "3 Locations" and never the work mode: keep what another source told us.
+        location = CASE WHEN excluded.provider = 'workday' AND excluded.location GLOB '[0-9]* Locations'
+          THEN COALESCE(location, excluded.location) ELSE excluded.location END,
         employment_type = excluded.employment_type,
         compensation = excluded.compensation,
         department = excluded.department,
-        office = excluded.office,
+        office = CASE WHEN excluded.provider = 'workday' THEN COALESCE(excluded.office, office) ELSE excluded.office END,
         language = excluded.language,
         updated_at = excluded.updated_at,
         posted_at = excluded.posted_at,
@@ -141,7 +146,8 @@ export class CatalogStore {
         skill_tier = excluded.skill_tier,
         employment_type_canonical = excluded.employment_type_canonical,
         lat = excluded.lat,
-        lon = excluded.lon
+        lon = excluded.lon,
+        parsed_jd = COALESCE(excluded.parsed_jd, parsed_jd)
     `);
     this.insertMany = this.db.transaction((rows: NormalizedJob[], runId: string) => {
       const now = new Date().toISOString();
@@ -168,6 +174,7 @@ export class CatalogStore {
           skill_tier: job.skill_tier ?? classifyTier(job.title),
           employment_type_canonical: canonicalizeEmploymentType(job.employment_type),
           ...resolveCoords(job.location) ?? { lat: null, lon: null },
+          parsed_jd: job.parsed_jd ? JSON.stringify(job.parsed_jd) : null,
         });
       }
     });
@@ -215,6 +222,13 @@ export class CatalogStore {
    */
   removeMissingJobs(provider: Provider, sourceKey: string, runId: string): void {
     this.deleteMissingStatement.run(provider, sourceKey, runId);
+  }
+
+  /** Remove the jobs last recorded by runs with this prefix, and not since that date. */
+  removeUnseenSince(provider: Provider, runIdPrefix: string, before: string): void {
+    this.db.prepare(
+      `DELETE FROM catalog_jobs WHERE provider = ? AND seen_run_id GLOB ? || '*' AND last_seen_at < ?`
+    ).run(provider, runIdPrefix, before);
   }
 
   async exportJsonl(filePath: string): Promise<void> {

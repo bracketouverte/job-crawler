@@ -93,6 +93,8 @@ services:
   crawler:
     build:
       context: ./crawler
+    environment:
+      - APIFY_TOKEN=${APIFY_TOKEN:-}
     volumes:
       - ./sources:/data/sources:ro
       - ./crawler/output:/app/output
