@@ -172,7 +172,7 @@ export function addJobFilterConditions(
   // exclude: comma-separated terms, none may appear in title OR location OR source_key
   const excludeTerms = String(filters.exclude ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
   for (const term of excludeTerms) {
-    conditions.push("(LOWER(title) NOT LIKE ? AND LOWER(location) NOT LIKE ? AND LOWER(source_key) NOT LIKE ?)");
+    conditions.push("(LOWER(COALESCE(title, '')) NOT LIKE ? AND LOWER(COALESCE(location, '')) NOT LIKE ? AND LOWER(source_key) NOT LIKE ?)");
     params.push(`%${term}%`, `%${term}%`, `%${term}%`);
   }
 

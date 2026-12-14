@@ -10,6 +10,12 @@ type RssDocument = {
   };
 };
 
+type RssPlace = {
+  "tt:name"?: unknown;
+  "tt:city"?: unknown;
+  "tt:country"?: unknown;
+};
+
 type RssItem = {
   title?: unknown;
   link?: unknown;
@@ -17,6 +23,9 @@ type RssItem = {
   pubDate?: unknown;
   category?: unknown;
   description?: unknown;
+  remoteStatus?: unknown;
+  "tt:locations"?: { "tt:location"?: RssPlace | RssPlace[] };
+  "tt:department"?: unknown;
   "teamtailor:department"?: unknown;
   "teamtailor:location"?: unknown;
 };
@@ -51,10 +60,10 @@ export function normalizeTeamtailorJob(sourceKey: string, item: RssItem, fetched
     source_key: sourceKey,
     job_id: id,
     title: firstString(item.title),
-    location: firstString(item["teamtailor:location"]),
+    location: formatLocation(item),
     employment_type: null,
     compensation: null,
-    department: firstString(item["teamtailor:department"], joinStrings(item.category)),
+    department: firstString(item["tt:department"], item["teamtailor:department"], joinStrings(item.category)),
     office: null,
     language: null,
     updated_at: parseDate(firstString(item.pubDate)),
@@ -69,6 +78,19 @@ function normalizeArray<T>(value: T | T[] | undefined): T[] {
     return [];
   }
   return Array.isArray(value) ? value : [value];
+}
+
+function formatLocation(item: RssItem): string | null {
+  const places = normalizeArray(item["tt:locations"]?.["tt:location"]).map(formatPlace);
+  const place = joinStrings([...new Set(places)], "; ");
+  const status = firstString(item.remoteStatus);
+  const mode = status === "fully" ? "Remote" : status === "hybrid" ? "Hybrid" : null;
+  return joinStrings([mode, place], " - ") ?? firstString(item["teamtailor:location"]);
+}
+
+function formatPlace(place: RssPlace): string | null {
+  const parts = new Set([firstString(place["tt:city"]), firstString(place["tt:country"])]);
+  return joinStrings([...parts]) ?? firstString(place["tt:name"]);
 }
 
 function parseDate(value: string | null): string | null {
