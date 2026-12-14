@@ -66,6 +66,9 @@ docker run --rm "$(docker build -q --target build ./crawler)" npm test
 # Crawler : petit crawl, crée le catalogue
 docker compose run --rm crawler --providers greenhouse --sample 1
 
+# Crawler : tests de la recherche d'entreprises (utilisation : README, « Find new companies »)
+docker run --rm -v "$PWD:/repo" -w /repo/crawler python:3.12-slim python -m unittest test_discover_companies
+
 # Matcher : éval déterministe, sans appel LLM (nécessite career-ops/)
 docker compose run --rm eval
 

@@ -1,3 +1,4 @@
+import { HttpError } from "../http.js";
 import { firstString, joinStrings, requireList } from "../normalizers.js";
 import { CrawlContext, IdentifierSource, NormalizedJob, ProviderCrawler, SourceEntry } from "../types.js";
 
@@ -21,8 +22,14 @@ export const leverCrawler: ProviderCrawler = {
   provider: "lever",
   async crawl(source: SourceEntry, context: CrawlContext): Promise<NormalizedJob[]> {
     const { identifier } = source as IdentifierSource;
-    const url = `https://api.lever.co/v0/postings/${encodeURIComponent(identifier)}?mode=json`;
-    const jobs = requireList<LeverJob>(await context.http.getJson(url), "postings");
+    const path = `/v0/postings/${encodeURIComponent(identifier)}?mode=json`;
+    const response = await context.http.getJson(`https://api.lever.co${path}`).catch((error) => {
+      if (error instanceof HttpError && error.status === 404 && !error.blocked) {
+        return context.http.getJson(`https://api.eu.lever.co${path}`);
+      }
+      throw error;
+    });
+    const jobs = requireList<LeverJob>(response, "postings");
     return jobs.map((job) => normalizeLeverJob(identifier, job, context.fetchedAt()));
   }
 };
