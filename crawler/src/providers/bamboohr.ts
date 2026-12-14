@@ -55,11 +55,9 @@ function placeFromAtsLocation(atsLocation: unknown): string | null {
   ]);
 }
 
-function formatLocation(job: BambooJob): string | null {
-  const place = placeFromLocation(job.location) ?? placeFromAtsLocation(job.atsLocation);
+function workMode(job: BambooJob): string | null {
   const type = firstString(job.locationType); // 0 on site, 1 remote, 2 hybrid
-  const mode = type === "1" || job.isRemote === true ? "Remote" : type === "2" ? "Hybrid" : null;
-  return joinStrings([mode, place], " - ");
+  return type === "1" || job.isRemote === true ? "Remote" : type === "2" ? "Hybrid" : null;
 }
 
 export function normalizeBambooJob(sourceKey: string, job: BambooJob, fetchedAt: string): NormalizedJob {
@@ -69,11 +67,11 @@ export function normalizeBambooJob(sourceKey: string, job: BambooJob, fetchedAt:
     source_key: sourceKey,
     job_id: id,
     title: firstString(job.jobOpeningName, job.title),
-    location: formatLocation(job),
+    location: placeFromLocation(job.location) ?? placeFromAtsLocation(job.atsLocation),
     employment_type: firstString(job.employmentStatus),
     compensation: null,
     department: firstString(job.departmentLabel),
-    office: null,
+    office: workMode(job),
     language: null,
     updated_at: firstString(job.datePosted),
     posted_at: firstString(job.datePosted),

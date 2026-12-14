@@ -194,16 +194,17 @@
 
   /* ── Work mode ───────────────────────────────────────────────── */
   function locationLabel(job, mode) {
-    const raw = String(job.location || '').trim();
+    const [raw, ...others] = String(job.location || '').split(';').map(s => s.trim()).filter(Boolean);
     if (!raw) return '';
+    const more = others.length ? ` +${others.length}` : '';
     // Split on comma or em/en-dash separators
     // The mode is shown next to the label: a part that only names it adds nothing
     const WORK_MODES = /^(remote|hybrid|on-?site|in.?office)$/i;
     const parts = raw.split(/,|\s[–—-]\s/).map(s => s.trim()).filter(p => p && !WORK_MODES.test(p));
     if (parts.length === 0) return '';
-    if (mode === 'Remote') return parts[parts.length - 1];
-    if (parts.length === 1) return parts[0];
-    return `${parts[0]}, ${parts[parts.length - 1]}`;
+    if (mode === 'Remote') return parts[parts.length - 1] + more;
+    if (parts.length === 1) return parts[0] + more;
+    return `${parts[0]}, ${parts[parts.length - 1]}${more}`;
   }
 
   function workMode(job, analysis) {

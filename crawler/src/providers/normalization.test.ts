@@ -157,46 +157,48 @@ test("normalizes Workable jobs", () => {
   assert.equal(job.updated_at, "2026-04-24");
 });
 
-test("BambooHR location holds the work mode and the place", () => {
+test("BambooHR gives the place and the work mode", () => {
   const none = { city: null, state: null };
   const noAts = { country: null, state: null, province: null, city: null };
-  const cases: Array<[Record<string, unknown>, string | null]> = [
-    [{ location: { city: "Macon", state: "Georgia" }, atsLocation: noAts, locationType: "0" }, "Macon, Georgia"],
-    [{ location: { city: "Saint Louis", state: "Missouri" }, atsLocation: noAts, locationType: "2" }, "Hybrid - Saint Louis, Missouri"],
-    [{ location: none, atsLocation: { country: "United States", state: "Missouri", province: null, city: "St. Louis" }, locationType: "1" }, "Remote - St. Louis, Missouri, United States"],
-    [{ location: none, atsLocation: { country: "Canada", state: null, province: "Ontario", city: "Toronto" }, locationType: "1" }, "Remote - Toronto, Ontario, Canada"],
-    [{ location: none, atsLocation: { ...noAts, country: "Spain" }, locationType: "1" }, "Remote - Spain"],
-    [{ location: none, atsLocation: noAts, locationType: "1" }, "Remote"],
-    [{ location: { city: "Bangalore", state: null }, atsLocation: noAts, locationType: 2 }, "Hybrid - Bangalore"],
-    [{ location: { city: " ", state: "Georgia" }, locationType: "0", isRemote: null }, "Georgia"],
-    [{ location: { city: "Boise", state: "Idaho" }, locationType: "0", isRemote: true }, "Remote - Boise, Idaho"],
-    [{ location: none, atsLocation: noAts, locationType: "0" }, null],
-    [{ location: "Paris" }, "Paris"],
-    [{ location: null, atsLocation: null }, null],
-    [{}, null]
+  const cases: Array<[Record<string, unknown>, string | null, string | null]> = [
+    [{ location: { city: "Macon", state: "Georgia" }, atsLocation: noAts, locationType: "0" }, "Macon, Georgia", null],
+    [{ location: { city: "Saint Louis", state: "Missouri" }, atsLocation: noAts, locationType: "2" }, "Saint Louis, Missouri", "Hybrid"],
+    [{ location: none, atsLocation: { country: "United States", state: "Missouri", province: null, city: "St. Louis" }, locationType: "1" }, "St. Louis, Missouri, United States", "Remote"],
+    [{ location: none, atsLocation: { country: "Canada", state: null, province: "Ontario", city: "Toronto" }, locationType: "1" }, "Toronto, Ontario, Canada", "Remote"],
+    [{ location: none, atsLocation: { ...noAts, country: "Spain" }, locationType: "1" }, "Spain", "Remote"],
+    [{ location: none, atsLocation: noAts, locationType: "1" }, null, "Remote"],
+    [{ location: { city: "Bangalore", state: null }, atsLocation: noAts, locationType: 2 }, "Bangalore", "Hybrid"],
+    [{ location: { city: " ", state: "Georgia" }, locationType: "0", isRemote: null }, "Georgia", null],
+    [{ location: { city: "Boise", state: "Idaho" }, locationType: "0", isRemote: true }, "Boise, Idaho", "Remote"],
+    [{ location: none, atsLocation: noAts, locationType: "0" }, null, null],
+    [{ location: "Paris" }, "Paris", null],
+    [{ location: null, atsLocation: null }, null, null],
+    [{}, null, null]
   ];
-  for (const [job, expected] of cases) {
-    assert.equal(normalizeBambooJob("acme", { id: 1, jobOpeningName: "PM", ...job }, fetchedAt).location, expected, JSON.stringify(job));
+  for (const [job, place, mode] of cases) {
+    const { location, office } = normalizeBambooJob("acme", { id: 1, jobOpeningName: "PM", ...job }, fetchedAt);
+    assert.deepEqual([location, office], [place, mode], JSON.stringify(job));
   }
 });
 
-test("Teamtailor location holds the work mode and every place", () => {
-  const place = (city: string, country: string, name = "") => ({ "tt:name": name, "tt:address": "1 Main Street", "tt:zip": "111", "tt:city": city, "tt:country": country });
-  const cases: Array<[Record<string, unknown>, string | null]> = [
-    [{ remoteStatus: "none", "tt:locations": { "tt:location": place("Oslo", "Norway", "HQ") } }, "Oslo, Norway"],
-    [{ remoteStatus: "hybrid", "tt:locations": { "tt:location": place("Toulouse", "France") } }, "Hybrid - Toulouse, France"],
-    [{ remoteStatus: "fully", "tt:locations": { "tt:location": place("United States", "United States") } }, "Remote - United States"],
-    [{ remoteStatus: "onsite", "tt:locations": { "tt:location": [place("Lyon", "France"), place("Paris", "France")] } }, "Lyon, France; Paris, France"],
-    [{ remoteStatus: "none", "tt:locations": { "tt:location": [place("Lyon", "France"), place("Lyon", "France", "Second office")] } }, "Lyon, France"],
-    [{ remoteStatus: "none", "tt:locations": { "tt:location": place("", "", "Dubai office") } }, "Dubai office"],
-    [{ remoteStatus: "fully", "tt:locations": "" }, "Remote"],
-    [{ remoteStatus: "fully" }, "Remote"],
-    [{ remoteStatus: "none", "tt:locations": "" }, null],
-    [{ "teamtailor:location": "Remote" }, "Remote"],
-    [{}, null]
+test("Teamtailor gives every place and the work mode", () => {
+  const at = (city: string, country: string, name = "") => ({ "tt:name": name, "tt:address": "1 Main Street", "tt:zip": "111", "tt:city": city, "tt:country": country });
+  const cases: Array<[Record<string, unknown>, string | null, string | null]> = [
+    [{ remoteStatus: "none", "tt:locations": { "tt:location": at("Oslo", "Norway", "HQ") } }, "Oslo, Norway", null],
+    [{ remoteStatus: "hybrid", "tt:locations": { "tt:location": at("Toulouse", "France") } }, "Toulouse, France", "Hybrid"],
+    [{ remoteStatus: "fully", "tt:locations": { "tt:location": at("United States", "United States") } }, "United States", "Remote"],
+    [{ remoteStatus: "onsite", "tt:locations": { "tt:location": [at("Lyon", "France"), at("Paris", "France")] } }, "Lyon, France; Paris, France", null],
+    [{ remoteStatus: "none", "tt:locations": { "tt:location": [at("Lyon", "France"), at("Lyon", "France", "Second office")] } }, "Lyon, France", null],
+    [{ remoteStatus: "none", "tt:locations": { "tt:location": at("", "", "Dubai office") } }, "Dubai office", null],
+    [{ remoteStatus: "fully", "tt:locations": "" }, null, "Remote"],
+    [{ remoteStatus: "fully" }, null, "Remote"],
+    [{ remoteStatus: "none", "tt:locations": "" }, null, null],
+    [{ "teamtailor:location": "Toronto", remoteStatus: "fully" }, "Toronto", "Remote"],
+    [{}, null, null]
   ];
-  for (const [item, expected] of cases) {
-    assert.equal(normalizeTeamtailorJob("acme", { title: "PM", guid: "1", ...item }, fetchedAt).location, expected, JSON.stringify(item));
+  for (const [item, place, mode] of cases) {
+    const { location, office } = normalizeTeamtailorJob("acme", { title: "PM", guid: "1", ...item }, fetchedAt);
+    assert.deepEqual([location, office], [place, mode], JSON.stringify(item));
   }
   const department: Record<string, unknown> = { "tt:department": "Product" };
   assert.equal(normalizeTeamtailorJob("acme", { title: "PM", guid: "1", ...department }, fetchedAt).department, "Product");

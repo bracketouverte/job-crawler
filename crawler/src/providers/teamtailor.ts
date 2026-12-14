@@ -64,7 +64,7 @@ export function normalizeTeamtailorJob(sourceKey: string, item: RssItem, fetched
     employment_type: null,
     compensation: null,
     department: firstString(item["tt:department"], item["teamtailor:department"], joinStrings(item.category)),
-    office: null,
+    office: workMode(item),
     language: null,
     updated_at: parseDate(firstString(item.pubDate)),
     posted_at: parseDate(firstString(item.pubDate)),
@@ -82,10 +82,12 @@ function normalizeArray<T>(value: T | T[] | undefined): T[] {
 
 function formatLocation(item: RssItem): string | null {
   const places = normalizeArray(item["tt:locations"]?.["tt:location"]).map(formatPlace);
-  const place = joinStrings([...new Set(places)], "; ");
+  return joinStrings([...new Set(places)], "; ") ?? firstString(item["teamtailor:location"]);
+}
+
+function workMode(item: RssItem): string | null {
   const status = firstString(item.remoteStatus);
-  const mode = status === "fully" ? "Remote" : status === "hybrid" ? "Hybrid" : null;
-  return joinStrings([mode, place], " - ") ?? firstString(item["teamtailor:location"]);
+  return status === "fully" ? "Remote" : status === "hybrid" ? "Hybrid" : null;
 }
 
 function formatPlace(place: RssPlace): string | null {
