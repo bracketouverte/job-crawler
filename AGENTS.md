@@ -110,7 +110,7 @@ Dans un worktree de tâche, ne pas utiliser `docker compose up viewer` : il pren
 - **`source_key` Workday** : contient des `/`. Passer les identifiants d'offre en query params, jamais dans le chemin.
 - **Discord** : une URL malformée fait rejeter tout le message (400). `companyWebsite()` renvoie déjà `https://…` ; ne renseigner `url` que si elle commence par `http://` ou `https://`.
 - **Fonctions sans effet visible** : lire `docs/fonctions-en-arriere-plan.md` avant de conclure qu'une fonction manque ou ne sert pas.
-- **iCIMS** : le sitemap ne fournit ni lieu, ni type de contrat, ni salaire, ni date de publication.
+- **iCIMS** : le sitemap ne donne que des liens. Après un crawl iCIMS sans `--sample`, `icims-details.ts` lit les annonces sans lieu qui correspondent aux titres de Fantastic.jobs. Le crawl suivant conserve ces données et celles du viewer.
 - **Modèles LLM** : `matcher/models.json` est la seule source (matcher et viewer). Ne jamais coder un nom de modèle ailleurs. Le catalogue NVIDIA liste des modèles qu'on ne peut pas appeler : seul un vrai appel fait foi. Lire `docs/llm-models.md` avant d'en changer.
 
 ## Façon de travailler

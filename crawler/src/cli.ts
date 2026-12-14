@@ -2,6 +2,7 @@
 import { unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import { importFantasticJobs } from "./fantastic-jobs.js";
+import { enrichIcimsJobs } from "./icims-details.js";
 import { runCrawler } from "./runner.js";
 import { parseProviderList } from "./source-loader.js";
 import { appendTrendEntry } from "./trend-log.js";
@@ -70,6 +71,15 @@ async function main(): Promise<void> {
     retries: options.retries,
     progressFile: options.progressFile,
   });
+
+  const icims = report.providers.icims;
+  if (options.sample === undefined && icims.succeeded + icims.failed > 0) {
+    try {
+      await enrichIcimsJobs(options.catalogDbFile);
+    } catch (err) {
+      console.error(`[icims-details] failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 
   await unlink(options.progressFile).catch(() => undefined);
 
