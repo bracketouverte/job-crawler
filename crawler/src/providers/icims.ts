@@ -1,4 +1,5 @@
 import { firstString } from "../normalizers.js";
+import { icimsSlug } from "../source-loader.js";
 import { CrawlContext, IdentifierSource, NormalizedJob, ProviderCrawler, SourceEntry } from "../types.js";
 
 export const icimsProvider: ProviderCrawler = {
@@ -9,19 +10,22 @@ export const icimsProvider: ProviderCrawler = {
     // identifiers already carry the "careers-" prefix (e.g. "careers-acme") while
     // others are bare slugs (e.g. "acme"). Normalise to the bare slug before
     // constructing the URL to avoid "careers-careers-acme.icims.com".
-    const slug = identifier.replace(/^careers-/, "").replace(/^-/, "");
+    const slug = icimsSlug(identifier);
     if (slug === "") {
       return [];
     }
     const sitemapUrl = `https://careers-${slug}.icims.com/sitemap.xml`;
     const xml = await context.http.getText(sitemapUrl);
+    if (!/<urlset\b[^>]*\/>|<urlset\b[\s\S]*<\/urlset>/.test(xml)) {
+      throw new Error("Unexpected answer: not a complete list of pages");
+    }
     return parseIcimsSitemap(slug, xml, context.fetchedAt());
   }
 };
 
 export function parseIcimsSitemap(identifier: string, xml: string, fetchedAt: string): NormalizedJob[] {
   // Extract all <loc> values from the sitemap
-  const locs = [...xml.matchAll(/<loc>\s*(https?:\/\/[^\s<]+)\s*<\/loc>/g)]
+  const locs = [...xml.matchAll(/<loc>\s*(?:<!\[CDATA\[)?\s*(https?:\/\/[^\s<\]]+)\s*(?:\]\]>)?\s*<\/loc>/g)]
     .map((m) => m[1])
     .filter((u): u is string => u !== undefined);
 

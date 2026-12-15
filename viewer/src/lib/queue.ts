@@ -19,18 +19,21 @@ export async function writeQueue(items: QueueItem[]): Promise<void> {
   await rename(tmp, RETRY_QUEUE_PATH);
 }
 
-export async function upsertQueueItem(item: QueueItem): Promise<void> {
-  const items = await readQueue();
-  const idx = items.findIndex((i) => i.id === item.id);
-  if (idx >= 0) {
-    items[idx] = item;
-  } else {
-    items.push(item);
-  }
-  await writeQueue(items);
+// Read-modify-write on a single file: one change at a time, or concurrent ones get lost
+let lastChange: Promise<void> = Promise.resolve();
+
+function changeQueue(change: (items: QueueItem[]) => QueueItem[]): Promise<void> {
+  const result = lastChange.then(async () => writeQueue(change(await readQueue())));
+  lastChange = result.catch(() => {});
+  return result;
 }
 
-export async function removeQueueItem(id: string): Promise<void> {
-  const items = await readQueue();
-  await writeQueue(items.filter((i) => i.id !== id));
+export function upsertQueueItem(item: QueueItem): Promise<void> {
+  return changeQueue((items) =>
+    items.some((i) => i.id === item.id) ? items.map((i) => (i.id === item.id ? item : i)) : [...items, item],
+  );
+}
+
+export function removeQueueItem(id: string): Promise<void> {
+  return changeQueue((items) => items.filter((i) => i.id !== id));
 }

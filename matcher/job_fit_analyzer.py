@@ -16,25 +16,29 @@ import random
 import requests
 
 try:
+    from ad_quotes import add_gap_once, normalize_quote_items, posting_quote_source
     from matching_intelligence import (
         build_match_context,
         build_match_context_from_profile_data,
         build_profile_text,
         format_match_context,
     )
-    from job_post_parser import to_jsonld
+    from profile_source import load_profile
+    from model_pool import POOL, InvalidAnswer, ModelUnavailable, check_analysis, read_content, with_fallbacks
 except ImportError:  # pragma: no cover - package import path
+    from .ad_quotes import add_gap_once, normalize_quote_items, posting_quote_source
     from .matching_intelligence import (
         build_match_context,
         build_match_context_from_profile_data,
         build_profile_text,
         format_match_context,
     )
-    from .job_post_parser import to_jsonld
+    from .profile_source import load_profile
+    from .model_pool import POOL, InvalidAnswer, ModelUnavailable, check_analysis, read_content, with_fallbacks
 
 # ============ CONFIGURATION ============
 DEFAULT_NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
-DEFAULT_MODEL = "meta/llama-4-maverick-17b-128e-instruct"
+DEFAULT_MODEL = POOL[0]
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_PROFILE_DIR = os.environ.get("CAREER_OPS_DIR", "career-ops")
 DEFAULT_DIMENSION_SCORE = 3.0
@@ -92,42 +96,12 @@ def chat_completions_url():
 
 
 NVIDIA_CHAT_COMPLETIONS_URL = chat_completions_url()
-USE_JSONLD_INPUT = os.environ.get("USE_JSONLD_INPUT", "").lower() in ("1", "true", "yes")
-
-
-def _first_target_role(profile_yml_text: str) -> str:
-    """Extract the first primary target role from profile.yml text (no YAML dep)."""
-    for line in profile_yml_text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("- ") and stripped[2:].strip().startswith('"'):
-            return stripped[2:].strip().strip('"')
-    return ""
 
 
 # ============ CHARGEMENT DES FICHIERS PROFIL ============
 def log_progress(message):
     """Writes a progress log to stderr without polluting JSON output."""
     print(message, file=sys.stderr, flush=True)
-
-
-def load_profile_files(profile_dir=DEFAULT_PROFILE_DIR):
-    """Loads the 4 profile files."""
-    files = ["profile.yml", "portals.yml", "cv.md", "_profile.md"]
-    profile_data = {}
-    profile_root = Path(profile_dir)
-    if not profile_root.is_absolute():
-        profile_root = BASE_DIR / profile_root
-
-    for filename in files:
-        filepath = profile_root / filename
-        if filepath.exists():
-            with open(filepath, "r", encoding="utf-8") as f:
-                profile_data[filename] = f.read()
-        else:
-            print(f"⚠️  Missing file: {filename}")
-            profile_data[filename] = f"File {filename} not found"
-
-    return profile_data
 
 
 def build_system_prompt(profile_data):
@@ -194,6 +168,11 @@ Contradiction guard — apply before finalizing any blocker:
 - Review the explanation you wrote for each blocker candidate. If your own explanation contains any of the following phrases: "equivalent systems", "adjacent experience", "similar workflows", "transferable experience", "can ramp up", "built similar", "analogous" — then that item MUST NOT be a hard blocker unless the JD explicitly states the exact tool/skill is mandatory with no substitutes.
 - If a contradiction is detected, move the item to `gaps` with severity: low and populate `mitigation` with the bridging path you identified.
 
+Culture-fit guard — apply before finalizing any blocker:
+- If a requirement uses language indicating personal passion, motivation, or values — such as "passionate about", "love", "care about", "genuine interest in", "enthusiasm for", "excited by", "belief in", "connects with" — it is a CULTURE FIT signal, NOT a hard requirement.
+- Never create a hard blocker from a culture-fit signal. Add it to `gaps` with `blocker: false`, `severity: "low"`, and a mitigation noting the candidate can demonstrate alignment in the interview.
+- This applies even if the JD says "required" — culture language overrides hard-requirement framing for the purposes of scoring.
+
 Check C — Explicit must-have requirements with no CV evidence:
 - Scan the JD for requirements phrased as hard requirements: "X+ years of [specific skill/function]", "required", "must have", "experience with [specific platform/domain]".
 - For each such requirement, check whether the CV contains direct evidence — not adjacent, not transferable, but actual matching experience.
@@ -202,6 +181,17 @@ Check C — Explicit must-have requirements with no CV evidence:
 - If 1 hard requirement has no direct evidence → reduce `requirements_coverage` by 0.75 and add to `gaps` with `severity: medium`.
 - Do NOT use "transferable skills" or "adjacent experience" to satisfy a hard requirement. The standard is: did the candidate actually do this specific thing?
 - Example: "3+ years managing eCommerce websites" — a B2B SaaS background does NOT satisfy this. Mark as unmet.
+
+Check E — Niche domain screening risk:
+- Identify whether this role is in a **specialist niche** where recruiters commonly screen candidates on domain fluency BEFORE technical fit — even when domain experience is not listed as a hard requirement.
+- Niche domains that trigger this check: cannabis/regulated substances, ad tech / programmatic advertising / identity resolution / addressability, trucking / fleet / telematics / logistics IoT, clinical healthcare / digital health / wellness coaching platforms, investment banking / capital markets / buy-side research, legaltech, govtech, edtech platforms that explicitly require hands-on coding from the PM.
+- Trigger this check ONLY when ALL THREE are true:
+  1. The role is clearly within one of the above specialist niches.
+  2. The JD signals domain fluency as a differentiator (e.g. mentions niche-specific terminology, tools, or regulatory context that a domain outsider would not know).
+  3. The candidate has NO direct experience in that niche.
+- If triggered → reduce `target_alignment` by 0.75 (do not cap — just subtract). Add to `gaps` with `blocker: false`, `severity: "medium"`: "Niche domain gap: [domain] — recruiter screening risk even without a hard requirement." Do NOT add to `blockers`.
+- Do NOT trigger for broad sectors like fintech, healthcare, or SaaS generally — only for the specialist sub-niches listed above.
+- When in doubt, do NOT trigger — a false positive here is more damaging than a miss.
 
 Check D — Geographic eligibility:
 - Use the structured match context supplied with the JD. It was extracted generically from the candidate profile and JD.
@@ -253,7 +243,8 @@ Check D — Geographic eligibility:
   }},
   "evidence": [
     {{
-      "requirement": "Exigence JD",
+      "requirement": "SQL experience",
+      "ad_quote": "You will analyze customer data with SQL.",
       "profile_evidence": "Explicit evidence from the profile",
       "fit": "strong",
       "source": "cv.md",
@@ -263,6 +254,7 @@ Check D — Geographic eligibility:
   "requirement_match": [
     {{
       "requirement": "5+ years PM in SaaS or fintech",
+      "ad_quote": "You bring five years of product management experience in SaaS or fintech.",
       "profile_evidence": "10+ years PM in SaaS, ex full-stack dev, complex integrations",
       "strength": "strong",
       "gap_type": "none",
@@ -271,6 +263,7 @@ Check D — Geographic eligibility:
     }},
     {{
       "requirement": "payroll domain experience",
+      "ad_quote": "Payroll experience is preferred.",
       "profile_evidence": "",
       "strength": "weak",
       "gap_type": "adjacent_only",
@@ -289,6 +282,7 @@ Check D — Geographic eligibility:
   "gaps": [
     {{
       "gap": "No direct payroll background",
+      "ad_quote": "Payroll experience is preferred.",
       "severity": "medium",
       "blocker": false,
       "mitigation": "Adjacent regulated-environment experience"
@@ -297,7 +291,7 @@ Check D — Geographic eligibility:
   "standout_differentiator": "The strongest differentiator versus market peers",
   "forces": ["force1", "force2", "force3"],
   "faiblesses": ["faiblesse1", "faiblesse2", "faiblesse3"],
-  "blockers": ["blocker1"],
+  "blockers": [{{"text": "Outside hiring region", "ad_quote": "Applicants must live in Europe."}}],
   "verdict": "yes / no / with_adjustments",
   "posting_legitimacy": {{
     "assessment": "high_confidence",
@@ -307,6 +301,7 @@ Check D — Geographic eligibility:
 }}
 
 Rules:
+- ad_quote = the exact sentence of the ad that states the requirement this item is about; "" if the ad does not state it. Keep excerpts under 200 characters.
 - Return valid JSON only.
 - Every scorecard.*.score must be a number from 1.0 to 5.0.
 - If information is missing, use 3.0 and explain uncertainty in `reason`.
@@ -470,6 +465,7 @@ def normalize_analysis_result(result):
             if importance not in {"must_have", "important", "nice_to_have"}:
                 importance = "important"
             normalized_evidence.append({
+                "ad_quote": item.get("ad_quote", ""),
                 "requirement": sanitize_text(item.get("requirement", "")),
                 "profile_evidence": sanitize_text(item.get("profile_evidence", "")),
                 "fit": fit,
@@ -490,6 +486,7 @@ def normalize_analysis_result(result):
             if gap_type not in {"none", "adjacent_only", "direct_gap", "unknown"}:
                 gap_type = "unknown"
             normalized_requirement_match.append({
+                "ad_quote": item.get("ad_quote", ""),
                 "requirement": sanitize_text(item.get("requirement", "")),
                 "profile_evidence": sanitize_text(item.get("profile_evidence", "")),
                 "strength": strength,
@@ -527,6 +524,7 @@ def normalize_analysis_result(result):
             if severity not in {"low", "medium", "high"}:
                 severity = "medium"
             normalized_gaps.append({
+                "ad_quote": item.get("ad_quote", ""),
                 "gap": sanitize_text(item.get("gap", "")),
                 "severity": severity,
                 "blocker": bool(item.get("blocker", False)),
@@ -557,6 +555,7 @@ def normalize_analysis_result(result):
             "tldr": sanitize_text(role_summary.get("tldr", "")),
         },
         "evidence": normalized_evidence,
+        "blocker_quotes": result.get("_quotes", {}).get("blockers", {}),
         "requirement_match": normalized_requirement_match,
         "tool_match": normalized_tool_match,
         "gaps": normalized_gaps,
@@ -585,12 +584,6 @@ def remove_incompatible_location_false_positives(analysis):
         item for item in analysis.get("gaps", [])
         if not any(term in str(item.get("gap", "")).lower() for term in location_terms)
     ]
-
-
-def add_gap_once(analysis, gap):
-    existing = {str(item.get("gap", "")).strip().lower() for item in analysis.get("gaps", []) if isinstance(item, dict)}
-    if str(gap.get("gap", "")).strip().lower() not in existing:
-        analysis.setdefault("gaps", []).append(gap)
 
 
 def _enforce_hard_blocker_guardrail(analysis):
@@ -625,10 +618,13 @@ def _enforce_hard_blocker_guardrail(analysis):
                 + " [Guardrail] Hard requirement with no CV evidence and no mitigation path — capped at 2.5."
             ).strip()
         blocker_text = f"Hard requirement unmet: {item.get('requirement', 'required experience')} — no direct evidence in profile."
+        quote = item.get("ad_quote", "")
         if not any(blocker_text.lower()[:40] in str(b).lower() for b in analysis.get("blockers", [])):
             analysis.setdefault("blockers", []).append(blocker_text)
+            analysis.setdefault("blocker_quotes", {})[blocker_text] = quote
         add_gap_once(analysis, {
             "gap": blocker_text,
+            "ad_quote": quote,
             "severity": "high",
             "blocker": True,
             "mitigation": "",
@@ -641,6 +637,49 @@ _CONSULTING_SIGNALS = (
     "professional services firm", "staffing firm", "accenture", "mckinsey", "deloitte",
     "bcg", "bain", "kpmg", "pwc", "ernst & young", "big 4", "boutique consulting",
 )
+
+# Niche domains where recruiters screen on domain fluency before technical fit.
+# Each entry: (gap_label, [jd_signal_strings], [cv_counter_signals])
+# Fires only when ≥2 jd_signals present AND no cv_counter_signals found.
+_NICHE_DOMAIN_RULES = [
+    (
+        "ad tech / programmatic / identity resolution",
+        ["addressability", "identity graph", "identity resolution", "programmatic", "zid",
+         "publisher cloud", "match rate", "dsp", "ssp", "uid2", "liveramp", "clean room",
+         "cookieless", "third-party cookies", "gdpr signal loss"],
+        [],
+    ),
+    (
+        "cannabis / regulated substances",
+        ["cannabis", "marijuana", "dispensary", "thc", "cbd", "metrc", "leafly", "weedmaps",
+         "cultivation", "excise tax on cannabis"],
+        [],
+        1,  # threshold override: 1 signal is enough for cannabis
+    ),
+    (
+        "trucking / fleet / telematics / IoT logistics",
+        ["eld", "hours of service", "dot compliance", "fleet telematics", "vehicle tracking",
+         "driver workflow", "dispatch workflow", "load board", "tms", "trailer monitoring",
+         "reefer", "freighttech", "telematics device"],
+        [],
+    ),
+    (
+        "investment banking / capital markets / buy-side research",
+        ["investment banking", "buy-side", "buyside", "sell-side", "sellside", "hedge fund",
+         "private equity", "venture capital", "asset management", "equity research",
+         "financial modeling", "deal sourcing", "due diligence", "pitch deck", "lbo",
+         "expert network", "primary research"],
+        ["investment banking", "capital markets", "hedge fund", "private equity", "asset management"],
+    ),
+    (
+        "wellness coaching / longevity platform",
+        ["longevity", "functional medicine", "wellness coach", "biohacking", "health coach",
+         "preventive health", "wearable health", "personalized wellness"],
+        ["longevity", "wellness", "health coaching"],
+    ),
+]
+
+_NICHE_SIGNAL_THRESHOLD = 2  # ≥ this many JD signals must match to trigger
 
 
 _TOOL_BLOCKER_PATTERNS = re.compile(
@@ -680,12 +719,69 @@ def _remove_softened_tool_blockers(analysis, jd_text):
 
     analysis["blockers"] = kept_blockers
     for b in demoted:
+        gap_text = str(b).replace("Unmet hard requirement: ", "Tool ramp-up: ").replace("Hard requirement unmet: ", "Tool ramp-up: ")
         add_gap_once(analysis, {
-            "gap": str(b).replace("Unmet hard requirement: ", "Tool ramp-up: ").replace("Hard requirement unmet: ", "Tool ramp-up: "),
+            "gap": gap_text,
+            "ad_quote": analysis.get("blocker_quotes", {}).get(b, ""),
             "severity": "low",
             "blocker": False,
             "mitigation": "JD uses softening language ('tools like X') — direct tool experience not strictly required.",
         })
+
+
+def _apply_niche_domain_penalty(analysis, jd_text):
+    """Check E — reduce target_alignment when the JD is in a niche domain the candidate lacks.
+
+    Operates on JD text signals only — no LLM involved. Subtracts 0.75 from
+    target_alignment and adds a medium-severity gap (not a blocker).
+    """
+    jd_lower = (jd_text or "").lower()
+    match_context = analysis.get("match_context") or {}
+    cv_text = str(match_context.get("_profile_text", "")).lower()
+
+    def _word_match(text, phrase):
+        """True if phrase appears as a whole word / phrase boundary in text."""
+        import re as _re
+        pattern = r'(?<!\w)' + _re.escape(phrase) + r'(?!\w)'
+        return bool(_re.search(pattern, text))
+
+    for rule in _NICHE_DOMAIN_RULES:
+        gap_label, jd_signals, cv_counter_signals = rule[0], rule[1], rule[2]
+        threshold = rule[3] if len(rule) > 3 else _NICHE_SIGNAL_THRESHOLD
+        # Count how many JD signals appear as whole words/phrases in the JD
+        jd_hits = sum(1 for sig in jd_signals if _word_match(jd_lower, sig))
+        if jd_hits < threshold:
+            continue
+
+        # Check if candidate CV already shows this domain (counter-signals)
+        if any(sig in cv_text for sig in cv_counter_signals):
+            continue
+
+        # Check that the LLM didn't already add a blocker for this domain
+        existing_blockers = [str(b).lower() for b in analysis.get("blockers", [])]
+        if any(gap_label.split("/")[0].strip() in b for b in existing_blockers):
+            continue
+
+        # Apply penalty: subtract 0.75 from target_alignment
+        scorecard = analysis.get("scorecard") or {}
+        target = scorecard.get("target_alignment")
+        if isinstance(target, dict):
+            current = float(target.get("score", 4.0) or 4.0)
+            penalized = round(max(1.0, current - 0.75), 2)
+            target["score"] = penalized
+            target["reason"] = (
+                target.get("reason", "")
+                + f" [Check E] Niche domain penalty ({gap_label}): recruiter screening risk — score reduced by 0.75."
+            ).strip()
+
+        gap_text = f"Niche domain gap: {gap_label} — recruiter may screen before technical fit is evaluated."
+        add_gap_once(analysis, {
+            "gap": gap_text,
+            "severity": "medium",
+            "blocker": False,
+            "mitigation": "Demonstrate domain-adjacent fluency in cover letter; research niche-specific terminology before application.",
+        })
+        break  # Apply at most one niche penalty per job
 
 
 def _remove_consulting_false_positive(analysis, jd_text):
@@ -742,6 +838,7 @@ def apply_match_guardrails(analysis, match_context):
     _remove_consulting_false_positive(analysis, (match_context or {}).get("_jd_text", ""))
     _remove_softened_tool_blockers(analysis, (match_context or {}).get("_jd_text", ""))
     _enforce_hard_blocker_guardrail(analysis)
+    _apply_niche_domain_penalty(analysis, (match_context or {}).get("_jd_text", ""))
 
     if not analysis.get("tool_match"):
         analysis["tool_match"] = [
@@ -765,10 +862,21 @@ def apply_match_guardrails(analysis, match_context):
     return analysis
 
 
-def calculate_fit(jd_text, system_prompt, api_key, model, job_label=None, profile_text="", pipeline_tag="maverick"):
+def calculate_fit(jd_text, system_prompt, api_key, models, job_label=None, profile_text="", pipeline_tag="maverick", ad_text=None):
+    """Scores with the first of `models` that gives a valid answer."""
+    for model in models:
+        analysis = _fit_with_model(jd_text, system_prompt, api_key, model, job_label, profile_text, pipeline_tag, ad_text)
+        if not analysis.get("erreur"):
+            analysis["models"] = {"scorers": [model], "synthesizer": None}
+            break
+    return analysis
+
+
+def _fit_with_model(jd_text, system_prompt, api_key, model, job_label, profile_text, pipeline_tag, ad_text=None):
     """Calls the NVIDIA NIM API to compute job fit."""
     match_context = build_match_context(jd_text, profile_text)
     match_context["_jd_text"] = jd_text
+    match_context["_profile_text"] = profile_text
     user_content = (
         "Here is the structured candidate/JD match context. Treat deterministic location compatibility, "
         "must-have vs nice-to-have grouping, and explicit tool mentions as the source of truth unless the JD text clearly contradicts it:\n\n"
@@ -783,7 +891,7 @@ def calculate_fit(jd_text, system_prompt, api_key, model, job_label=None, profil
             {"role": "user", "content": user_content}
         ],
         "temperature": 0.2,
-        "max_tokens": 2600,
+        "max_tokens": 12000,
         "response_format": {"type": "json_object"}
     }
 
@@ -797,12 +905,12 @@ def calculate_fit(jd_text, system_prompt, api_key, model, job_label=None, profil
         try:
             if job_label:
                 log_progress(f"[match] {job_label} | calling NVIDIA NIM | attempt {attempt}/{MAX_RETRIES}")
-            response = requests.post(NVIDIA_CHAT_COMPLETIONS_URL, headers=headers, json=payload, timeout=60)
-            response.raise_for_status()
+            response = requests.post(NVIDIA_CHAT_COMPLETIONS_URL, headers=headers, json=payload, timeout=180)
+            content = read_content(response, model)
 
             result = response.json()
-            content = result["choices"][0]["message"]["content"]
-            parsed = extract_json_payload(content)
+            # Before normalization, which fills every missing score with a neutral one
+            parsed = check_analysis(normalize_quote_items(extract_json_payload(content), jd_text if ad_text is None else ad_text))
             parsed["_pipeline_tag"] = pipeline_tag
             normalized = apply_match_guardrails(normalize_analysis_result(parsed), match_context)
             if job_label:
@@ -816,6 +924,9 @@ def calculate_fit(jd_text, system_prompt, api_key, model, job_label=None, profil
                 )
             return normalized
 
+        except (ModelUnavailable, InvalidAnswer, requests.exceptions.Timeout) as e:
+            last_error = str(e)
+            break
         except json.JSONDecodeError:
             last_error = "non_json_response"
             log_progress(f"[match] {job_label or 'job'} | non-JSON response | attempt {attempt}/{MAX_RETRIES}")
@@ -830,7 +941,7 @@ def calculate_fit(jd_text, system_prompt, api_key, model, job_label=None, profil
             time.sleep(wait)
 
     if job_label:
-        log_progress(f"[match] {job_label} | failed after {MAX_RETRIES} attempts")
+        log_progress(f"[match] {job_label} | {model} failed after {attempt} attempt(s): {last_error}")
     return {
         "score": 0,
         "scorecard": normalize_scorecard({}),
@@ -994,13 +1105,13 @@ def synthesize_jd_text(record):
     return "\n\n".join(section for section in sections if section.strip())
 
 
-def process_batch(input_file, output_file, system_prompt, api_key, model, dry_run=False, profile_text="", pipeline_tag="maverick", profile_data=None):
+def process_batch(input_file, output_file, system_prompt, api_key, models, dry_run=False, profile_text="", pipeline_tag="maverick"):
     """Processes a JSONL file of structured job postings and writes a JSONL of results."""
     total = 0
     succeeded = 0
     failed = 0
 
-    log_progress(f"[batch] start | input={input_file} output={output_file} dry_run={str(dry_run).lower()} model={model}")
+    log_progress(f"[batch] start | input={input_file} output={output_file} dry_run={str(dry_run).lower()} model={models[0]}")
 
     with open(input_file, "r", encoding="utf-8") as src, open(output_file, "w", encoding="utf-8") as dst:
         for line_number, raw_line in enumerate(src, start=1):
@@ -1024,12 +1135,8 @@ def process_batch(input_file, output_file, system_prompt, api_key, model, dry_ru
 
             job_label = format_job_label(record, line_number=line_number)
             jd_parse_error = record.get("parse_error") or None
-            if USE_JSONLD_INPUT:
-                target_role = _first_target_role((profile_data or {}).get("profile.yml", ""))
-                jd_text = to_jsonld(record, target_role)
-            else:
-                jd_text = synthesize_jd_text(record)
-            log_progress(f"[batch] {job_label} | start processing | jd_chars={len(jd_text)} jsonld={USE_JSONLD_INPUT}")
+            jd_text = synthesize_jd_text(record)
+            log_progress(f"[batch] {job_label} | start processing | jd_chars={len(jd_text)}")
             if not jd_text.strip():
                 analysis = {"score": 0, "error": "empty_job_description"}
                 log_progress(f"[batch] {job_label} | empty job description")
@@ -1047,7 +1154,8 @@ def process_batch(input_file, output_file, system_prompt, api_key, model, dry_ru
                 }), match_context)
                 log_progress(f"[batch] {job_label} | dry-run | score={analysis.get('score', 0)}")
             else:
-                analysis = calculate_fit(jd_text, system_prompt, api_key, model, job_label=job_label, profile_text=profile_text, pipeline_tag=pipeline_tag)
+                analysis = calculate_fit(jd_text, system_prompt, api_key, models, job_label=job_label, profile_text=profile_text,
+                                         pipeline_tag=pipeline_tag, ad_text=posting_quote_source(record))
 
             status = "ok" if not analysis.get("erreur") else "error"
             if status == "ok":
@@ -1101,11 +1209,12 @@ def main():
     parser.add_argument("--jobs-jsonl", help="JSONL file of structured job postings to analyze in batch")
     parser.add_argument("--results-jsonl", help="JSONL output file for batch results")
     parser.add_argument("-p", "--profile-dir", default=DEFAULT_PROFILE_DIR, help=f"Directory containing profile files (default: {DEFAULT_PROFILE_DIR})")
-    parser.add_argument("--model", default=os.environ.get("NVIDIA_MODEL", DEFAULT_MODEL), help=f"Modele NVIDIA NIM (defaut: {DEFAULT_MODEL})")
+    parser.add_argument("--model", help=f"Use only this NVIDIA NIM model (default: NVIDIA_MODEL or {DEFAULT_MODEL}, then the rest of the pool)")
     parser.add_argument("--dry-run", action="store_true", help="Simulate without API call")
     parser.add_argument("--pipeline", default="maverick", help="Pipeline tag written to output (default: maverick)")
 
     args = parser.parse_args()
+    models = [args.model] if args.model else with_fallbacks([os.environ.get("NVIDIA_MODEL", "").strip() or DEFAULT_MODEL])
 
     if args.jobs_jsonl and args.jd:
         print("❌ Utilise soit --jd soit --jobs-jsonl, pas les deux")
@@ -1122,14 +1231,14 @@ def main():
         sys.exit(1)
 
     print("📁 Loading profile files...")
-    profile_data = load_profile_files(args.profile_dir)
+    profile_data = load_profile(args.profile_dir)
     system_prompt = build_system_prompt(profile_data)
     profile_text = build_profile_text(profile_data)
 
     if args.jobs_jsonl:
         print(f"📚 Batch analysis: {args.jobs_jsonl}")
-        print(f"🧠 NVIDIA model: {args.model}")
-        summary = process_batch(args.jobs_jsonl, args.results_jsonl, system_prompt, api_key, args.model, dry_run=args.dry_run, profile_text=profile_text, pipeline_tag=args.pipeline, profile_data=profile_data)
+        print(f"🧠 NVIDIA model: {models[0]}")
+        summary = process_batch(args.jobs_jsonl, args.results_jsonl, system_prompt, api_key, models, dry_run=args.dry_run, profile_text=profile_text, pipeline_tag=args.pipeline)
         print(json.dumps(summary, ensure_ascii=False))
         return
 
@@ -1144,7 +1253,7 @@ def main():
         sys.exit(1)
 
     print(f"📏 Job posting: {len(jd_text)} characters")
-    print(f"🧠 NVIDIA model: {args.model}")
+    print(f"🧠 NVIDIA model: {models[0]}")
 
     if args.dry_run:
         print("\n🔍 DRY RUN mode - no API call")
@@ -1160,7 +1269,7 @@ def main():
         })
     else:
         print("\n🤖 Calling NVIDIA NIM API...")
-        result = calculate_fit(jd_text, system_prompt, api_key, args.model, profile_text=profile_text)
+        result = calculate_fit(jd_text, system_prompt, api_key, models, profile_text=profile_text)
 
     display_result(result)
     save_result(jd_text, result, args.output)

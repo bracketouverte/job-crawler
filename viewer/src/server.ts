@@ -1,4 +1,5 @@
 import express from "express";
+import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -8,6 +9,8 @@ import type { JobRow, MatchJobKey, StatsRow } from "./lib/types.js";
 import { readQueue, upsertQueueItem, removeQueueItem } from "./lib/queue.js";
 import { startRetryScheduler } from "./lib/retry-scheduler.js";
 import {
+  ENSEMBLE_SCORERS,
+  ENSEMBLE_SYNTHESIZER,
   PORT,
   STATE_DIR,
   SAVED_SEARCH_ANALYZER_ENABLED,
@@ -16,6 +19,8 @@ import {
   LOGO_DEV_PUBLISHABLE_KEY,
   CRAWLER_PROGRESS_PATH,
   MATCH_RUNS_DIR,
+  PYTHON_BIN,
+  DISCOVER_SCRIPT,
   SCORE_NOTIFY_MIN_SCORE,
   activeRunIds,
   logoDevBrandCache,
@@ -45,9 +50,14 @@ import {
   runIdFromItemId,
   parseJobPost,
   persistParsedMetadata,
+  publicationDate,
+  fetchCompanyContext,
+  hasSections,
+  loadJobPost,
 } from "./lib/match-run.js";
-import { readHiddenJobs, writeHiddenJobs } from "./lib/notifications.js";
-import { isCrawlerActive, runSavedSearchAnalyzerOnce } from "./lib/saved-search.js";
+import { changeHiddenJobs } from "./lib/notifications.js";
+import { modelHealth, scoringBlockedReason, startModelHealthChecks } from "./lib/model-health.js";
+import { isCrawlerActive, readSavedSearches, runSavedSearchAnalyzerOnce } from "./lib/saved-search.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -57,11 +67,10 @@ app.use(express.json({ limit: "1mb" }));
 app.use(express.static(join(__dirname, "../public")));
 
 app.get("/api/jobs", async (req, res) => {
-  const { title, myLoc, remote, days, company, sources, page, limit, favCompanies, evaluated, score, inc, exc, tiers, types } = req.query as Record<string, string>;
+  const { title, myLoc, remote, days, company, sources, page, limit, favCompanies, evaluated, score, inc, exc, tiers, types, searches } = req.query as Record<string, string>;
 
-  const pageNum = Math.max(1, parseInt(page ?? "1", 10));
+  let pageNum = Math.max(1, parseInt(page ?? "1", 10));
   const pageSize = Math.min(500, Math.max(1, parseInt(limit ?? "50", 10)));
-  const offset = (pageNum - 1) * pageSize;
 
   const analysisCache = await getAnalysisCache();
   const evaluatedOnly = evaluated === "1";
@@ -70,6 +79,20 @@ app.get("/api/jobs", async (req, res) => {
   const includeRemote = remote !== "0"; // default true; pass remote=0 to exclude
 
   const { conditions, params } = addJobFilterConditions({ title, myLocation: myLoc, includeRemote, company, sources, days, favCompanies: favList, include: inc, exclude: exc, tiers, types });
+
+  if (searches !== undefined && typeof searches !== "string") {
+    res.status(400).json({ error: "Expected comma-separated search IDs" });
+    return;
+  }
+  if (searches) {
+    const ids = searches.split(",");
+    const groups = (await readSavedSearches(join(__dirname, "../public/saved-searches.json"))).filter((s) => ids.includes(String(s.id).trim())).map((s) => {
+      const group = addJobFilterConditions({ title: s.title, myLocation: s.location, company: s.company, days: s.days, sources: s.sources });
+      params.push(...group.params);
+      return group.conditions.length ? `(${group.conditions.join(" AND ")})` : "1";
+    });
+    conditions.push(groups.length ? `(${groups.join(" OR ")})` : "0");
+  }
 
   if (evaluatedOnly) {
     conditions.push("analysis_score IS NOT NULL AND analysis_score > 0");
@@ -87,12 +110,14 @@ app.get("/api/jobs", async (req, res) => {
       db.prepare(`SELECT COUNT(*) as n FROM catalog_jobs ${where}`).get(...params) as { n: number }
     ).n;
 
+    pageNum = Math.min(pageNum, Math.max(1, Math.ceil(total / pageSize)));
+    const offset = (pageNum - 1) * pageSize;
     const jobs = db
       .prepare(
-        `SELECT provider, source_key, job_id, title, location, employment_type,
+        `SELECT provider, source_key, job_id, title, location, office, employment_type,
                 compensation, department, job_url, updated_at, posted_at, first_seen_at, last_seen_at, skill_tier, employment_type_canonical, lat, lon
          FROM catalog_jobs ${where}
-         ORDER BY COALESCE(posted_at, first_seen_at) DESC
+         ORDER BY COALESCE(posted_at, first_seen_at) DESC, rowid
          LIMIT ? OFFSET ?`,
       )
       .all(...params, pageSize, offset) as JobRow[];
@@ -218,10 +243,8 @@ app.get("/api/crawl-status", async (_req, res) => {
 });
 
 app.get("/api/config", (_req, res) => {
-  const scorers = (process.env.NVIDIA_ENSEMBLE_SCORERS || "meta/llama-4-maverick-17b-128e-instruct,moonshotai/kimi-k2.6,nvidia/llama-3.3-nemotron-super-49b-v1.5")
-    .split(",").map((s) => s.trim().split("/").pop() ?? s.trim()).filter(Boolean);
-  const synthesizer = (process.env.NVIDIA_ENSEMBLE_SYNTHESIZER || "nvidia/llama-3.3-nemotron-super-49b-v1.5")
-    .trim().split("/").pop() ?? "";
+  const scorers = ENSEMBLE_SCORERS.map((m) => m.split("/").pop() ?? m);
+  const synthesizer = ENSEMBLE_SYNTHESIZER.split("/").pop() ?? "";
   res.json({
     logoDevPublishableKey: LOGO_DEV_PUBLISHABLE_KEY || null,
     hasLogoDevBrandSearch: Boolean(LOGO_DEV_SECRET_KEY),
@@ -338,6 +361,7 @@ app.post("/api/match-runs-with-jd", async (req, res) => {
       title: job.title, company: companyName(job), location: job.location,
       job_url: job.job_url, url: job.job_url,
       jd_text: jd_text.trim(),
+      manual_jd: true,
       parse_error: null,
     });
     await ensureMatchRunDir(runId);
@@ -377,8 +401,13 @@ app.get("/api/match-runs/:id/results", async (req, res) => {
   });
 });
 
+app.get("/api/model-health", (_req, res) => {
+  res.json(modelHealth());
+});
+
 app.get("/api/auto-analyzer", (_req, res) => {
   res.json({
+    blocked_reason: scoringBlockedReason(),
     enabled: SAVED_SEARCH_ANALYZER_ENABLED,
     paused: savedSearchAnalyzerPaused,
     busy: savedSearchAnalyzerBusy,
@@ -386,25 +415,46 @@ app.get("/api/auto-analyzer", (_req, res) => {
   });
 });
 
-app.get("/api/hidden-jobs", async (_req, res) => {
-  const hidden = await readHiddenJobs();
-  res.json({ hidden: [...hidden] });
-});
-
-app.put("/api/hidden-jobs", async (req, res) => {
-  const rawHidden = (req.body as { hidden?: unknown }).hidden;
-  if (!Array.isArray(rawHidden)) {
-    res.status(400).json({ error: "hidden must be an array" });
+// Browsers send what changed, never their whole list: a new one would erase the others' choices
+app.post("/api/hidden-jobs", async (req, res) => {
+  const { add, remove } = req.body as { add?: unknown; remove?: unknown };
+  const isKeyList = (value: unknown): value is string[] =>
+    Array.isArray(value) && value.every((key) => typeof key === "string" && key.trim() !== "");
+  if (!isKeyList(add) || !isKeyList(remove)) {
+    res.status(400).json({ error: "add and remove must be arrays of job keys" });
     return;
   }
-  const hidden = new Set(rawHidden.filter((key): key is string => typeof key === "string" && key.trim() !== ""));
   try {
-    await writeHiddenJobs(hidden);
-    res.json({ hidden: [...hidden] });
+    res.json({ hidden: [...await changeHiddenJobs(add, remove)] });
   } catch (error) {
     console.error("/api/hidden-jobs error:", error);
     res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
   }
+});
+
+// The companies behind the links of a career page; with save, they join the crawl lists
+app.post("/api/companies", (req, res) => {
+  const { links, save } = req.body as { links?: unknown; save?: unknown };
+  if (!Array.isArray(links) || links.length > 200 || !links.every((link) => typeof link === "string")) {
+    res.status(400).json({ error: "links must be an array of addresses" });
+    return;
+  }
+  const child = spawn(PYTHON_BIN, [DISCOVER_SCRIPT, "links", ...(save === true ? ["--save"] : [])], { timeout: 30_000 });
+  let out = "";
+  let err = "";
+  child.stdout.on("data", (chunk) => { out += chunk; });
+  child.stderr.on("data", (chunk) => { err += chunk; });
+  child.stdin.on("error", () => undefined); // the script stopped before reading: "close" reports it
+  child.on("error", (error) => { err += error.message; });
+  child.on("close", (code) => {
+    if (code === 0) {
+      res.type("json").send(out);
+      return;
+    }
+    console.error("/api/companies error:", err);
+    res.status(500).json({ error: "The company lists could not be read or changed" });
+  });
+  child.stdin.end(JSON.stringify(links));
 });
 
 app.post("/api/auto-analyzer", (req, res) => {
@@ -477,9 +527,55 @@ app.get("/api/job-parsed", async (req, res) => {
     return;
   }
   try {
-    res.json(JSON.parse(job.parsed_jd));
+    const parsed = JSON.parse(job.parsed_jd);
+    res.json({ ...parsed, posted_datetime: publicationDate(parsed, job) });
   } catch {
     res.status(500).json({ error: "Corrupted parse cache" });
+  }
+});
+
+// Reads the ad now, so that the analysis starts from its text
+app.post("/api/job-parsed", async (req, res) => {
+  const { provider, source_key, job_id } = req.body as Record<string, string | undefined>;
+  if (!provider || !source_key || !job_id) {
+    res.status(400).json({ error: "provider, source_key, and job_id are required" });
+    return;
+  }
+  try {
+    const job = selectJobStatement.get(provider, source_key, job_id) as JobRow | undefined;
+    if (!job) {
+      res.status(404).json({ error: "Job not found" });
+      return;
+    }
+    const { parsed, parseError } = await loadJobPost(job);
+    if (!parsed.full_text && !hasSections(parsed)) {
+      res.status(422).json({ error: parseError ?? "The job page holds no description" });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("/api/job-parsed error:", error);
+    res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
+  }
+});
+
+app.get("/api/enrich", async (req, res) => {
+  const { provider, source_key, job_id, company_name, force } = req.query as Record<string, string>;
+  if (!provider || !source_key || !job_id) {
+    res.status(400).json({ error: "provider, source_key, and job_id are required" });
+    return;
+  }
+  const job = selectJobStatement.get(provider, source_key, job_id) as JobRow | undefined;
+  if (!job) { res.status(404).json({ error: "Job not found" }); return; }
+  if (!job.job_url) { res.status(400).json({ error: "Job has no URL" }); return; }
+
+  try {
+    const resolvedCompany = company_name || companyName(job);
+    const forceRefresh = force === "1" || force === "true";
+    const context = fetchCompanyContext(job.source_key, job.job_url, resolvedCompany, forceRefresh);
+    res.json({ context, found: context.length > 0 });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
   }
 });
 
@@ -504,14 +600,13 @@ app.post("/api/queue/:id/retry", async (req, res) => {
     error: undefined,
     updated_at: new Date().toISOString(),
   };
-  await upsertQueueItem(reset);
-
   // Fire immediately (discord-only or full run)
-  const isDiscordOnly = item.subtasks.length === 1 && item.subtasks[0]?.id === "discord";
+  const isDiscordOnly = item.mode === "discord-only";
   if (isDiscordOnly) {
     // Let the scheduler pick it up on next tick by marking retrying with next_retry_at = now
-    await upsertQueueItem({ ...reset, status: "retrying", next_retry_at: new Date().toISOString() });
+    await upsertQueueItem({ ...reset, discord_payload: item.discord_payload ?? item.error, status: "retrying", next_retry_at: new Date().toISOString() });
   } else {
+    await upsertQueueItem(reset);
     void executeMatchRunFromInput(runIdFromItemId(item.id), item.mode);
   }
 
@@ -527,6 +622,7 @@ app.post("/api/queue/:id/stop", async (req, res) => {
     await upsertQueueItem({
       ...item,
       status: "permanent_error",
+      ...(item.mode === "discord-only" && { discord_payload: item.discord_payload ?? item.error }),
       error: "Stopped by user",
       subtasks: item.subtasks.map((s) =>
         s.status === "running" || s.status === "todo" ? { ...s, status: "error" as const, error: "Stopped" } : s,
@@ -545,8 +641,6 @@ app.post("/api/queue/:id/stop", async (req, res) => {
 app.post("/api/queue/:id/restart", async (req, res) => {
   const { id } = req.params;
   const runId = runIdFromItemId(id);
-  // Kill running process if any
-  killRun(runId);
   const items = await readQueue();
   const item = items.find((i) => i.id === id);
   if (!item) {
@@ -558,8 +652,13 @@ app.post("/api/queue/:id/restart", async (req, res) => {
   const reset = { ...item, status: "todo" as const, attempt: 1, next_retry_at: undefined, error: undefined,
     created_at: now, updated_at: now,
     subtasks: item.subtasks.map((s) => ({ ...s, status: "todo" as const, error: undefined, started_at: undefined, finished_at: undefined })) };
-  await upsertQueueItem(reset);
-  void executeMatchRunFromInput(runId, item.mode);
+  if (item.mode === "discord-only") {
+    await upsertQueueItem({ ...reset, status: "retrying", discord_payload: item.discord_payload ?? item.error, next_retry_at: now });
+  } else {
+    killRun(runId);
+    await upsertQueueItem(reset);
+    void executeMatchRunFromInput(runId, item.mode);
+  }
   res.json({ ok: true });
 });
 
@@ -578,8 +677,9 @@ app.delete("/api/queue/:id", async (req, res) => {
 app.listen(PORT, async () => {
   await mkdir(MATCH_RUNS_DIR, { recursive: true });
   await markOrphanedRunsFailed();
-  startRetryScheduler();
   console.log(`viewer listening on http://localhost:${PORT}`);
+  await startModelHealthChecks();
+  startRetryScheduler();
   if (SAVED_SEARCH_ANALYZER_ENABLED) {
     setTimeout(() => void runSavedSearchAnalyzerOnce(), 5000);
     setInterval(() => void runSavedSearchAnalyzerOnce(), SAVED_SEARCH_ANALYZER_INTERVAL_MS);

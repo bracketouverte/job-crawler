@@ -18,6 +18,7 @@ services:
       CAREER_OPS_DIR: ${CAREER_OPS_DIR:-career-ops}
     volumes:
       - ./matcher:/app
+      - ${CAREER_OPS_HOST_DIR:-./matcher}:/career-ops:ro
     restart: "no"
 
   matcher:
@@ -29,7 +30,7 @@ services:
     environment:
       CAREER_OPS_DIR: ${CAREER_OPS_DIR:-career-ops}
       NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
-      NVIDIA_MODEL: ${NVIDIA_MODEL:-meta/llama-4-maverick-17b-128e-instruct}
+      NVIDIA_MODEL: ${NVIDIA_MODEL:-}
       NVIDIA_BASE_URL: ${NVIDIA_BASE_URL:-}
       NVIDIA_NIM_BASE_URL: ${NVIDIA_NIM_BASE_URL:-}
       NVIDIA_CHAT_COMPLETIONS_URL: ${NVIDIA_CHAT_COMPLETIONS_URL:-}
@@ -39,6 +40,7 @@ services:
       NVIDIA_DEEPSEEK_REASONING_EFFORT: ${NVIDIA_DEEPSEEK_REASONING_EFFORT:-none}
     volumes:
       - ./matcher:/app
+      - ${CAREER_OPS_HOST_DIR:-./matcher}:/career-ops:ro
     restart: "no"
 
   viewer:
@@ -55,6 +57,11 @@ services:
       - ./viewer/public:/app/public:ro
       - ./crawler/state:/app/state
       - ./matcher:/matcher:ro
+      # To add a company to the crawl lists
+      - ./crawler:/repo/crawler:ro
+      - ./crawler/state:/repo/crawler/state
+      - ./sources:/repo/sources
+      - ${CAREER_OPS_HOST_DIR:-./matcher}:/career-ops:ro
     environment:
       CATALOG_DB: /app/state/catalog.sqlite
       CAREER_OPS_DIR: ${CAREER_OPS_DIR:-career-ops}
@@ -63,7 +70,7 @@ services:
       DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
       SCORE_NOTIFY_MIN_SCORE: ${SCORE_NOTIFY_MIN_SCORE:-4}
       NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
-      NVIDIA_MODEL: ${NVIDIA_MODEL:-meta/llama-4-maverick-17b-128e-instruct}
+      NVIDIA_MODEL: ${NVIDIA_MODEL:-}
       NVIDIA_BASE_URL: ${NVIDIA_BASE_URL:-}
       NVIDIA_NIM_BASE_URL: ${NVIDIA_NIM_BASE_URL:-}
       NVIDIA_CHAT_COMPLETIONS_URL: ${NVIDIA_CHAT_COMPLETIONS_URL:-}
@@ -71,6 +78,8 @@ services:
       NVIDIA_ENSEMBLE_SCORERS: ${NVIDIA_ENSEMBLE_SCORERS:-}
       NVIDIA_ENSEMBLE_SYNTHESIZER: ${NVIDIA_ENSEMBLE_SYNTHESIZER:-}
       NVIDIA_DEEPSEEK_REASONING_EFFORT: ${NVIDIA_DEEPSEEK_REASONING_EFFORT:-none}
+      WEB_ENRICHMENT_STATE_DIR: /app/state/enrichment
+      BRAVE_SEARCH_API: ${BRAVE_SEARCH_API:-}
     restart: unless-stopped
 
   scheduler:
@@ -79,6 +88,8 @@ services:
     environment:
       - PROJECT_DIR=${PWD}
       - TZ=${TZ:-America/New_York}
+      # Passed on to the crawler: Compose does not find .env from inside this container.
+      - APIFY_TOKEN=${APIFY_TOKEN:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - .:/project:ro
@@ -88,15 +99,20 @@ services:
   crawler:
     build:
       context: ./crawler
+    environment:
+      - APIFY_TOKEN=${APIFY_TOKEN:-}
     volumes:
       - ./sources:/data/sources:ro
       - ./crawler/output:/app/output
       - ./crawler/state:/app/state
     command:
+      # Without Workday: it refuses a crawl of its whole list. Its jobs come from Fantastic.jobs for now.
+      - --providers
+      - ashby,bamboohr,greenhouse,icims,lever,smartrecruiters,teamtailor,workable
       - --concurrency
       - "8"
       - --provider-concurrency
-      - ashby=1,workday=4,lever=3,teamtailor=2,bamboohr=3,greenhouse=6,workable=2,smartrecruiters=2
+      - ashby=1,lever=3,teamtailor=2,bamboohr=3,greenhouse=6,workable=1,smartrecruiters=2
       - --timeout-ms
       - "30000"
       - --retries

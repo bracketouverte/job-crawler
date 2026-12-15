@@ -37,11 +37,32 @@ function ftsEscape(term: string): string {
   return `"${term.replace(/"/g, '""')}"`;
 }
 
+const US_STATES = new Map(`AL Alabama,AK Alaska,AZ Arizona,AR Arkansas,CA California,CO Colorado,CT Connecticut,DE Delaware,
+FL Florida,GA Georgia,HI Hawaii,ID Idaho,IL Illinois,IN Indiana,IA Iowa,KS Kansas,KY Kentucky,LA Louisiana,ME Maine,MD Maryland,
+MA Massachusetts,MI Michigan,MN Minnesota,MS Mississippi,MO Missouri,MT Montana,NE Nebraska,NV Nevada,NH New Hampshire,
+NJ New Jersey,NM New Mexico,NY New York,NC North Carolina,ND North Dakota,OH Ohio,OK Oklahoma,OR Oregon,PA Pennsylvania,
+RI Rhode Island,SC South Carolina,SD South Dakota,TN Tennessee,TX Texas,UT Utah,VT Vermont,VA Virginia,WA Washington,
+WV West Virginia,WI Wisconsin,WY Wyoming`.split(",").map((state) => state.trim()).map((state) => [state.slice(0, 2), state.slice(3)]));
+
+// Whole words, or "FL" would find Florham Park. A longer place may still be being typed: its last word can be a beginning.
+function ftsPlace(place: string): string {
+  if (place.length > 3) return `${ftsEscape(place)}*`;
+  const code = place.toUpperCase();
+  const state = US_STATES.get(code);
+  if (!state) return ftsEscape(place);
+  const homonym = code === "VA" ? ' NOT "West Virginia"' : code === "WA" ? ' NOT ("Washington DC" OR "Washington D C")' : "";
+  return `${ftsEscape(place)} OR (${ftsEscape(state)}${homonym})`;
+}
+
 // Returns true when all token groups are simple single-term non-negated ANDs —
 // the easy case that maps directly to FTS5 AND queries.
 function isSimpleFtsQuery(tokens: TitleTokenGroup[]): boolean {
   return tokens.length > 0 && tokens.every((t) => t.terms.length === 1 && !t.exclude);
 }
+
+// Read when searching, never stored: a job counts as remote as soon as the crawl saves it, and stops when
+// its ad changes. Some providers give the work mode apart from the place; the crawler keeps it in "office".
+const IS_REMOTE = "LOWER(location) LIKE '%remote%' OR LOWER(location) LIKE '%anywhere%' OR LOWER(office) = 'remote'";
 
 export function addJobFilterConditions(
   filters: {
@@ -99,33 +120,25 @@ export function addJobFilterConditions(
   }
 
   // Location: match jobs near myLocation OR remote jobs (if includeRemote).
-  // If myLocation is empty and includeRemote is true → remote only.
+  // If myLocation is empty and includeRemote is true → no filter.
   // If myLocation is set and includeRemote is false → on-site/hybrid near myLocation only.
-  if (myLocation || !includeRemote) {
-    const locTerms = myLocation ? myLocation.split(/[,]+/).map((l) => l.trim()).filter(Boolean) : [];
-    const locClauses = locTerms.map(() => "LOWER(location) LIKE ?");
-    if (includeRemote) {
-      // (location matches myLocation) OR is_remote
-      const parts = [...locClauses, "is_remote = 1"];
-      conditions.push(`(${parts.join(" OR ")})`);
-      for (const l of locTerms) params.push(`%${l.toLowerCase()}%`);
-    } else {
-      // location matches myLocation only (no remote)
-      if (locClauses.length > 0) {
-        conditions.push(`(${locClauses.join(" OR ")})`);
-        for (const l of locTerms) params.push(`%${l.toLowerCase()}%`);
-      } else {
-        // remote unchecked and no location typed → show nothing (impossible filter, return empty)
-        conditions.push("1 = 0");
-      }
-    }
+  const locTerms = myLocation.split(",").map((l) => l.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")).filter(Boolean);
+  if (locTerms.length > 0) {
+    const isNear = "rowid IN (SELECT rowid FROM catalog_jobs_fts WHERE catalog_jobs_fts MATCH ?)";
+    conditions.push(includeRemote ? `(${isNear} OR ${IS_REMOTE})` : isNear);
+    params.push(`location:(${locTerms.map(ftsPlace).join(" OR ")})`);
+  } else if (!includeRemote) {
+    // remote unchecked and no location typed → show nothing (impossible filter, return empty)
+    conditions.push("1 = 0");
   }
 
   if (company.trim()) {
     const companies = company.split(/[,]+/).map((c) => c.trim()).filter(Boolean);
-    const companyClauses = companies.map(() => "LOWER(source_key) LIKE ?");
-    conditions.push(`(${companyClauses.join(" OR ")})`);
-    for (const comp of companies) params.push(`%${comp.toLowerCase()}%`);
+    if (companies.length > 0) {
+      const companyClauses = companies.map(() => "LOWER(source_key) LIKE ?");
+      conditions.push(`(${companyClauses.join(" OR ")})`);
+      for (const comp of companies) params.push(`%${comp.toLowerCase()}%`);
+    }
   }
 
   if (sources.trim()) {
@@ -172,13 +185,13 @@ export function addJobFilterConditions(
   // exclude: comma-separated terms, none may appear in title OR location OR source_key
   const excludeTerms = String(filters.exclude ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
   for (const term of excludeTerms) {
-    conditions.push("(LOWER(title) NOT LIKE ? AND LOWER(location) NOT LIKE ? AND LOWER(source_key) NOT LIKE ?)");
+    conditions.push("(LOWER(COALESCE(title, '')) NOT LIKE ? AND LOWER(COALESCE(location, '')) NOT LIKE ? AND LOWER(source_key) NOT LIKE ?)");
     params.push(`%${term}%`, `%${term}%`, `%${term}%`);
   }
 
   if (filters.favCompanies && filters.favCompanies.length > 0) {
-    const favClauses = filters.favCompanies.map(() => "LOWER(source_key) = ?");
-    conditions.push(`(${favClauses.join(" OR ")})`);
+    const companyKey = "CASE WHEN provider = 'workday' AND instr(source_key, '/') > 0 THEN substr(source_key, 1, instr(source_key, '/') - 1) ELSE source_key END";
+    conditions.push(`LOWER(${companyKey}) IN (${filters.favCompanies.map(() => "?").join(",")})`);
     for (const fc of filters.favCompanies) params.push(fc.toLowerCase());
   }
 

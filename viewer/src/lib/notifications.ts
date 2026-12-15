@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import type { HiddenJobsState, ScoreNotificationsState } from "./types.js";
 import {
   HIDDEN_JOBS_PATH,
@@ -32,6 +32,10 @@ export async function notifyDiscordForScore(row: Record<string, unknown>, runId:
   const analysis = row.analysis;
   const score = analysisScore5(analysis);
   if (score === null || score < SCORE_NOTIFY_MIN_SCORE) {
+    return false;
+  }
+  // A good match in a country closed to the candidate
+  if ((analysis as { application_recommendation?: unknown }).application_recommendation === "do_not_apply") {
     return false;
   }
   if (typeof row.provider !== "string" || typeof row.source_key !== "string" || typeof row.job_id !== "string") {
@@ -86,7 +90,8 @@ export async function notifyDiscordForScore(row: Record<string, unknown>, runId:
 
   if (!response.ok) {
     const errMsg = `Discord webhook failed with status ${response.status}`;
-    // Enqueue a discord-only retry item; store the row JSON in error field for the scheduler to re-use
+    // A retry already has a queue item. Let the scheduler update its attempt count.
+    if (row._run_id) throw new Error(errMsg);
     const discordQueueId = `discord_${runId}_${row.provider}_${row.source_key}_${row.job_id}`.replace(/[^a-z0-9_]/gi, "_");
     await upsertQueueItem({
       id: discordQueueId,
@@ -101,7 +106,8 @@ export async function notifyDiscordForScore(row: Record<string, unknown>, runId:
       next_retry_at: new Date(Date.now() + 60_000).toISOString(),
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
-      error: JSON.stringify({ ...row, _run_id: runId }),
+      discord_payload: JSON.stringify({ ...row, _run_id: runId }),
+      error: errMsg,
     });
     throw new Error(errMsg);
   }
@@ -116,19 +122,33 @@ export async function notifyDiscordForScore(row: Record<string, unknown>, runId:
 }
 
 export async function readHiddenJobs(): Promise<Set<string>> {
+  let raw: string;
   try {
-    const raw = await readFile(HIDDEN_JOBS_PATH, "utf8");
-    const parsed = JSON.parse(raw) as Partial<HiddenJobsState>;
-    return new Set(Array.isArray(parsed.hidden) ? parsed.hidden.filter((key): key is string => typeof key === "string") : []);
-  } catch {
-    return new Set();
+    raw = await readFile(HIDDEN_JOBS_PATH, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Set();
+    throw error;
   }
+  // A damaged file must not pass for an empty list: the next change would overwrite it
+  const parsed = JSON.parse(raw) as Partial<HiddenJobsState> | null;
+  if (!Array.isArray(parsed?.hidden)) throw new Error(`${HIDDEN_JOBS_PATH} holds no list of hidden jobs`);
+  return new Set(parsed.hidden.filter((key): key is string => typeof key === "string"));
 }
 
-export async function writeHiddenJobs(hidden: Set<string>): Promise<void> {
-  await writeFile(
-    HIDDEN_JOBS_PATH,
-    `${JSON.stringify({ hidden: [...hidden].sort(), updated_at: new Date().toISOString() }, null, 2)}\n`,
-    "utf8",
-  );
+// Read-modify-write on a single file: one change at a time, or concurrent ones get lost
+let lastHiddenChange: Promise<unknown> = Promise.resolve();
+
+export function changeHiddenJobs(add: string[], remove: string[]): Promise<Set<string>> {
+  const result = lastHiddenChange.then(async () => {
+    const hidden = await readHiddenJobs();
+    if (add.length === 0 && remove.length === 0) return hidden;
+    for (const key of add) hidden.add(key);
+    for (const key of remove) hidden.delete(key);
+    const tmp = `${HIDDEN_JOBS_PATH}.tmp`;
+    await writeFile(tmp, `${JSON.stringify({ hidden: [...hidden].sort(), updated_at: new Date().toISOString() }, null, 2)}\n`, "utf8");
+    await rename(tmp, HIDDEN_JOBS_PATH);
+    return hidden;
+  });
+  lastHiddenChange = result.catch(() => {});
+  return result;
 }

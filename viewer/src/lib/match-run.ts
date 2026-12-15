@@ -1,13 +1,16 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import type { JobRow, MatchRunManifest, ParsedJobPost, RunCommandOptions, QueueItem, QueueSubtask, QueueTaskStatus } from "./types.js";
 import {
+  ENSEMBLE_SCORERS,
+  ENSEMBLE_SYNTHESIZER,
+  SINGLE_MODEL,
   SKIP_TIERS,
   MATCH_RUNS_DIR,
   MATCHER_DIR,
   PYTHON_BIN,
-  CAREER_OPS_DIR,
+  PROFILE_DIR,
   activeRunIds,
   activeRunProcesses,
 } from "./config.js";
@@ -15,6 +18,7 @@ import { db, updateParsedMetadataStatement, sanitizeJob, isRealCompensation } fr
 import { companyName } from "./company.js";
 import { persistRunResults } from "./analysis.js";
 import { notifyDiscordForScore } from "./notifications.js";
+import { recordRunOutcome } from "./model-health.js";
 import { readQueue, upsertQueueItem } from "./queue.js";
 
 export function matchRunDir(runId: string): string {
@@ -165,8 +169,14 @@ export async function appendMatchRunLog(runId: string, message: string, stream: 
   await appendFile(matchRunLogPath(runId), `${rendered}\n`, "utf8");
 }
 
-export async function parseJobPost(url: string): Promise<ParsedJobPost> {
-  const stdout = await runCommand(PYTHON_BIN, [join(MATCHER_DIR, "job_post_parser.py"), "--url", url], {
+export async function parseJobPost(job: JobRow): Promise<ParsedJobPost> {
+  const stdout = await runCommand(PYTHON_BIN, [
+    join(MATCHER_DIR, "job_post_parser.py"),
+    `--url=${job.job_url}`,
+    `--provider=${job.provider}`,
+    `--source-key=${job.source_key}`,
+    `--job-id=${job.job_id}`,
+  ], {
     env: process.env,
     logStdout: false,
   });
@@ -201,6 +211,15 @@ export function persistParsedMetadata(job: JobRow, parsed: ParsedJobPost): void 
   }
 }
 
+export function hasSections(parsed: ParsedJobPost): boolean {
+  return Boolean(parsed.responsibilities?.length && parsed.requirements_summary?.length);
+}
+
+export function publicationDate(parsed: ParsedJobPost, job: JobRow): string | null {
+  // The Greenhouse parser substitutes updated_at when first_published is missing.
+  return job.provider === "greenhouse" ? job.posted_at : parsed.posted_datetime ?? job.posted_at;
+}
+
 export function buildJdText(parsed: ParsedJobPost, job: JobRow): string {
   const responsibilities = Array.isArray(parsed.responsibilities) ? parsed.responsibilities : [];
   const requirements = Array.isArray(parsed.requirements_summary) ? parsed.requirements_summary : [];
@@ -221,13 +240,18 @@ export function buildJdText(parsed: ParsedJobPost, job: JobRow): string {
   add("Company", companyName(job));
   add("Provider", job.provider);
   add("Location", parsed.location ?? job.location);
+  add("Applicant location", parsed.applicant_location);
   add("Employment type", parsed.employment_type ?? job.employment_type);
   add("Workplace type", parsed.workplace_type);
   add("Compensation", isRealCompensation(parsed.compensation) ? parsed.compensation : sanitizeJob(job).compensation);
-  add("Posted datetime", parsed.posted_datetime ?? job.posted_at ?? job.updated_at ?? job.first_seen_at);
+  add("Posted datetime", publicationDate(parsed, job));
   add("JD concepts", concepts.join(", "));
   add("Technical tools mentioned", technicalTools.join(", "));
 
+  if (parsed.full_text) {
+    sections.push(`Job description:\n${parsed.full_text}`);
+    return sections.join("\n\n"); // already holds every section
+  }
   if (responsibilities.length > 0) {
     sections.push(`Responsibilities:\n${responsibilities.map((item) => `- ${item}`).join("\n")}`);
   }
@@ -241,6 +265,38 @@ export function buildJdText(parsed: ParsedJobPost, job: JobRow): string {
   return sections.join("\n\n");
 }
 
+type LoadedJobPost = { parsed: ParsedJobPost; parseError: string | null };
+
+/** The ad from the catalogue when its whole text is there, otherwise from its page. */
+export async function loadJobPost(job: JobRow, log: (message: string) => Promise<void> = async () => {}): Promise<LoadedJobPost> {
+  const stored = job.parsed_jd ? (() => { try { return JSON.parse(job.parsed_jd) as ParsedJobPost; } catch { return null; } })() : null;
+  // Ads stored before full_text existed hold extracts only: read those again.
+  if (stored?.full_text) {
+    await log("cached");
+    return { parsed: stored, parseError: null };
+  }
+  if (!job.job_url) {
+    await log("failed | Missing job URL");
+    return { parsed: stored ?? {}, parseError: "Missing job URL" };
+  }
+
+  try {
+    await log(`start | url=${job.job_url}`);
+    const parsed = await parseJobPost(job);
+    await log(`success | provider=${parsed.provider ?? job.provider} title=${parsed.title ?? job.title ?? "n/a"}`);
+    // The ad may have closed since: never replace what we have with less.
+    if (stored && (!parsed.full_text || (hasSections(stored) && !hasSections(parsed)))) {
+      return { parsed: stored, parseError: null };
+    }
+    persistParsedMetadata(job, parsed);
+    return { parsed, parseError: null };
+  } catch (error) {
+    const parseError = error instanceof Error ? error.message : String(error);
+    await log(`failed | ${parseError}`);
+    return { parsed: stored ?? {}, parseError };
+  }
+}
+
 const PARSE_CONCURRENCY = 6;
 
 export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: MatchRunManifest): Promise<MatchRunManifest> {
@@ -249,7 +305,7 @@ export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: M
   // Parse all jobs concurrently with a concurrency cap, preserving original order.
   let active = 0;
   let next = 0;
-  const results: { parsed: ParsedJobPost; parseError: string | null }[] = new Array(jobs.length);
+  const results: LoadedJobPost[] = new Array(jobs.length);
 
   await new Promise<void>((resolve) => {
     const trySchedule = (): void => {
@@ -259,31 +315,9 @@ export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: M
         const jobLabel = `${companyName(job)} | ${job.title ?? job.job_id}`;
         active++;
 
-        const cachedParsed = job.parsed_jd ? (() => { try { return JSON.parse(job.parsed_jd) as ParsedJobPost; } catch { return null; } })() : null;
-
-        const task: Promise<void> = cachedParsed
-          ? appendMatchRunLog(runId, `[parse] ${jobLabel} | cached`).then(() => {
-              results[idx] = { parsed: cachedParsed, parseError: null };
-            })
-          : job.job_url
-          ? appendMatchRunLog(runId, `[parse] ${jobLabel} | start | url=${job.job_url}`)
-              .then(() => parseJobPost(job.job_url!))
-              .then(async (parsed) => {
-                await appendMatchRunLog(
-                  runId,
-                  `[parse] ${jobLabel} | success | provider=${parsed.provider ?? job.provider} title=${parsed.title ?? job.title ?? "n/a"}`,
-                );
-                persistParsedMetadata(job, parsed);
-                results[idx] = { parsed, parseError: null };
-              })
-              .catch(async (error) => {
-                const parseError = error instanceof Error ? error.message : String(error);
-                await appendMatchRunLog(runId, `[parse] ${jobLabel} | failed | ${parseError}`);
-                results[idx] = { parsed: {}, parseError };
-              })
-          : appendMatchRunLog(runId, `[parse] ${jobLabel} | failed | Missing job URL`).then(() => {
-              results[idx] = { parsed: {}, parseError: "Missing job URL" };
-            });
+        const task = loadJobPost(job, (message) => appendMatchRunLog(runId, `[parse] ${jobLabel} | ${message}`)).then((result) => {
+          results[idx] = result;
+        });
 
         task.then(() => {
           active--;
@@ -307,16 +341,19 @@ export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: M
     const job = jobs[i];
     const { parsed, parseError } = results[i];
     if (parseError) failedCount++; else parsedCount++;
+    const companyContext = job.job_url ? fetchCompanyContext(job.source_key, job.job_url) : "";
     lines.push(
       JSON.stringify({
         ...sanitizeJob(job),
         title: parsed.title ?? job.title,
         company: companyName(job),
         location: parsed.location ?? job.location,
+        catalog_location: job.location,
+        applicant_location: parsed.applicant_location,
         employment_type: parsed.employment_type ?? job.employment_type,
         compensation: isRealCompensation(parsed.compensation) ? parsed.compensation : sanitizeJob(job).compensation,
         workplace_type: parsed.workplace_type,
-        posted_datetime: parsed.posted_datetime ?? job.posted_at ?? job.updated_at ?? job.first_seen_at,
+        posted_datetime: publicationDate(parsed, job),
         responsibilities: parsed.responsibilities ?? [],
         requirements_summary: parsed.requirements_summary ?? [],
         must_have_requirements: parsed.must_have_requirements ?? parsed.requirements_summary ?? [],
@@ -326,7 +363,9 @@ export async function writeBatchInput(runId: string, jobs: JobRow[], manifest: M
         job_url: job.job_url,
         url: job.job_url,
         jd_text: buildJdText(parsed, job),
+        ad_text: parsed.full_text ?? "",
         parse_error: parseError,
+        company_context: companyContext,
       }),
     );
   }
@@ -372,7 +411,7 @@ export async function executeMatchRunFromInput(runId: string, mode?: string): Pr
     return {
       ...base,
       status: "running" as QueueTaskStatus,
-      subtasks: base.subtasks.map((s) => ({ ...s, status: "todo" as QueueTaskStatus, error: undefined, started_at: undefined, finished_at: undefined })),
+      subtasks: buildSubtasks(effectiveMode),
       updated_at: now,
     };
   });
@@ -398,10 +437,9 @@ export async function executeMatchRunFromInput(runId: string, mode?: string): Pr
     }
   };
 
-  const markAllDone = (scoreByJobKey?: Map<string, number>): void => {
+  const markAllDone = (scoreByJobKey: Map<string, number>, errorByJobKey: Map<string, string>, ruledOut: Set<string>): void => {
     for (let i = 0; i < queueItems.length; i++) {
-      const score = scoreByJobKey?.get(queueItems[i].job_key);
-      queueItems[i] = { ...queueItems[i], status: "done", ...(score !== undefined ? { score } : {}), subtasks: queueItems[i].subtasks.map((s) => s.id === "discord" ? { ...s, status: "done" as QueueTaskStatus, finished_at: new Date().toISOString() } : s), updated_at: new Date().toISOString() };
+      queueItems[i] = finishedItem(queueItems[i], scoreByJobKey, errorByJobKey, ruledOut);
       upsertQueueItem(queueItems[i]).catch(() => {});
     }
   };
@@ -428,16 +466,20 @@ export async function executeMatchRunFromInput(runId: string, mode?: string): Pr
     const script = isEnsemble ? join(MATCHER_DIR, "ensemble_runner.py") : join(MATCHER_DIR, "job_fit_analyzer.py");
     const pipelineTag = isEnsemble ? "claude-ensemble" : "claude";
     await runCommand(PYTHON_BIN, [script, "--jobs-jsonl", matchRunInputPath(runId), "--results-jsonl",
-      matchRunResultsPath(runId), "--profile-dir", join(MATCHER_DIR, CAREER_OPS_DIR), "--pipeline", pipelineTag],
+      matchRunResultsPath(runId), "--profile-dir", PROFILE_DIR, "--pipeline", pipelineTag],
       { env: process.env, logPrefix: `match-run ${runId}`, logFile: matchRunLogPath(runId), onLine: logLineHandler, onSpawn: (child) => activeRunProcesses.set(runId, child) });
 
     const results = await readJsonl(matchRunResultsPath(runId)) as Array<Record<string, unknown>>;
     const matchedCount = results.filter((row) => row.status === "ok").length;
     const failedCount = results.filter((row) => row.status === "error").length;
-    if (results.length > 0 && matchedCount === 0 && failedCount === results.length) {
-      const firstError = results[0]?.error as string | undefined;
-      throw new Error(firstError ?? "All jobs failed in Python pipeline");
+    const errorByJobKey = rowErrors(results);
+    const ruledOut = ruledOutKeys(results);
+    const modelSucceeded = matchedCount > ruledOut.size;
+    if (failedCount > 0 && !modelSucceeded) {
+      await persistRunResults(runId, results.filter((row) => row.ruled_out_by_location), notifyDiscordForScore);
+      throw new Error([...new Set(errorByJobKey.values())].join(" | "));
     }
+    recordRunOutcome(modelSucceeded, errorByJobKey.values());
 
     const scoreByJobKey = new Map<string, number>();
     for (const row of results) {
@@ -450,12 +492,13 @@ export async function executeMatchRunFromInput(runId: string, mode?: string): Pr
 
     markDiscordRunning();
     await persistRunResults(runId, results, notifyDiscordForScore);
-    markAllDone(scoreByJobKey);
+    markAllDone(scoreByJobKey, errorByJobKey, ruledOut);
 
     await writeManifest({ ...manifest, status: "completed", finished_at: new Date().toISOString(),
       matched_count: matchedCount, failed_count: results.length - matchedCount });
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
+    recordRunOutcome(false, [errMsg]);
     console.error(`executeMatchRunFromInput ${runId} error:`, err);
     const nextAttempt = (queueItems[0]?.attempt ?? 0) + 1;
     const isPermanent = nextAttempt >= (queueItems[0]?.max_attempts ?? 3);
@@ -468,27 +511,17 @@ export async function executeMatchRunFromInput(runId: string, mode?: string): Pr
   }
 }
 
-/**
- * Run embed_retrieve.py against the already-written batch JSONL to get the
- * top-K job keys closest to the user's target roles.
- * Returns a Set of "provider|source_key|job_id" keys, or null on any failure
- * (caller falls through with no filtering).
- */
-async function embedRetrieveFilter(inputJsonlPath: string, topK: number): Promise<Set<string> | null> {
-  const retrieveScript = join(MATCHER_DIR, "embed_retrieve.py");
-  const profileDir = join(MATCHER_DIR, CAREER_OPS_DIR);
+export function fetchCompanyContext(sourceKey: string, jobUrl: string, companyNameArg?: string, forceRefresh = false): string {
   try {
-    const stdout = await runCommand(
-      PYTHON_BIN,
-      [retrieveScript, "--jobs-jsonl", inputJsonlPath, "--top-k", String(topK), "--profile-dir", profileDir],
-      { logStdout: false, logStderr: false }
-    );
-    const keys = stdout.split("\n").map((l) => l.trim()).filter((l) => l.includes("|"));
-    if (keys.length === 0) return null;
-    return new Set(keys);
+    const args = [join(MATCHER_DIR, "web_enrichment.py"), sourceKey, jobUrl];
+    if (companyNameArg) args.push(companyNameArg);
+    if (forceRefresh) args.push("--force-refresh");
+    const r = spawnSync(PYTHON_BIN, args, { encoding: "utf8", timeout: 45000 });
+    if (r.status === 0 && r.stdout.trim()) return r.stdout.trim();
   } catch {
-    return null;
+    // best-effort — never block analysis
   }
+  return "";
 }
 
 export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: string): Promise<void> {
@@ -509,7 +542,7 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
 
   activeRunIds.add(runId);
 
-  const effectiveMode = mode ?? "claude";
+  const effectiveMode = mode ?? "claude-ensemble";
   const now = new Date().toISOString();
 
   // One QueueItem per job so subtask state never mixes between different positions
@@ -552,19 +585,17 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
     ));
   };
 
-  const markAllFinished = async (status: QueueTaskStatus, errMsg?: string, scoreByJobKey?: Map<string, number>): Promise<void> => {
+  const markAllFailed = async (errMsg: string): Promise<void> => {
     const nextAttempt = (queueItems[0]?.attempt ?? 1) + 1;
     const isPermanent = nextAttempt >= (queueItems[0]?.max_attempts ?? 3);
     await Promise.all(queueItems.map((qi) => {
-      const score = status === "done" ? scoreByJobKey?.get(qi.job_key) : undefined;
       return upsertQueueItem({
         ...qi,
         attempt: nextAttempt,
-        status: status === "done" ? "done" : (isPermanent ? "permanent_error" : "retrying"),
-        next_retry_at: status !== "done" && !isPermanent ? new Date(Date.now() + 30 * 2 ** nextAttempt * 1000).toISOString() : undefined,
+        status: isPermanent ? "permanent_error" : "retrying",
+        next_retry_at: !isPermanent ? new Date(Date.now() + 30 * 2 ** nextAttempt * 1000).toISOString() : undefined,
         error: errMsg,
-        ...(score !== undefined ? { score } : {}),
-        subtasks: status === "done" ? qi.subtasks : qi.subtasks.map((s) => s.status === "todo" || s.status === "running" ? { ...s, status: "error" as QueueTaskStatus } : s),
+        subtasks: qi.subtasks.map((s) => s.status === "todo" || s.status === "running" ? { ...s, status: "error" as QueueTaskStatus } : s),
         updated_at: new Date().toISOString(),
       });
     }));
@@ -581,30 +612,6 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
     const preparedManifest = await writeBatchInput(runId, jobs, runningManifest);
     await writeManifest(preparedManifest);
 
-    // Embedding retrieve: re-rank and trim the written JSONL to top-K by semantic
-    // similarity to the user's target roles. No-op if ONNX model is absent.
-    if (jobs.length > 1) {
-      const TOP_K = parseInt(process.env.EMBED_RETRIEVE_TOP_K ?? "30", 10);
-      if (TOP_K < jobs.length) {
-        const allowed = await embedRetrieveFilter(matchRunInputPath(runId), TOP_K);
-        if (allowed !== null) {
-          console.log(`[match-run ${runId}] embed retrieve: ${allowed.size}/${jobs.length} jobs kept (top-${TOP_K})`);
-          // Rewrite the input JSONL keeping only the retrieved job keys
-          const { readFile, writeFile: wf } = await import("node:fs/promises");
-          const lines = (await readFile(matchRunInputPath(runId), "utf8"))
-            .split("\n")
-            .filter((l) => {
-              if (!l.trim()) return false;
-              try {
-                const j = JSON.parse(l) as { provider?: string; source_key?: string; job_id?: string };
-                return allowed.has(`${j.provider}|${j.source_key}|${j.job_id}`);
-              } catch { return false; }
-            });
-          await wf(matchRunInputPath(runId), lines.join("\n") + "\n", "utf8");
-        }
-      }
-    }
-
     const isEnsemble = effectiveMode === "claude-ensemble";
     const script = isEnsemble
       ? join(MATCHER_DIR, "ensemble_runner.py")
@@ -620,7 +627,7 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
         "--results-jsonl",
         matchRunResultsPath(runId),
         "--profile-dir",
-        join(MATCHER_DIR, CAREER_OPS_DIR),
+        PROFILE_DIR,
         "--pipeline",
         pipelineTag,
       ],
@@ -636,10 +643,14 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
     const results = await readJsonl(matchRunResultsPath(runId)) as Array<Record<string, unknown>>;
     const matchedCount = results.filter((row) => row.status === "ok").length;
     const failedCount = results.length - matchedCount;
-    if (results.length > 0 && matchedCount === 0 && failedCount === results.length) {
-      const firstError = results[0]?.error as string | undefined;
-      throw new Error(firstError ?? "All jobs failed in Python pipeline");
+    const errorByJobKey = rowErrors(results);
+    const ruledOut = ruledOutKeys(results);
+    const modelSucceeded = matchedCount > ruledOut.size;
+    if (failedCount > 0 && !modelSucceeded) {
+      await persistRunResults(runId, results.filter((row) => row.ruled_out_by_location), notifyDiscordForScore);
+      throw new Error([...new Set(errorByJobKey.values())].join(" | "));
     }
+    recordRunOutcome(modelSucceeded, errorByJobKey.values());
 
     const scoreByJobKey = new Map<string, number>();
     for (const row of results) {
@@ -652,7 +663,7 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
 
     await markAllDone("discord", { status: "running", started_at: new Date().toISOString() });
     await persistRunResults(runId, results, notifyDiscordForScore);
-    await markAllFinished("done", undefined, scoreByJobKey);
+    await Promise.all(queueItems.map((qi) => upsertQueueItem(finishedItem(qi, scoreByJobKey, errorByJobKey, ruledOut))));
 
     await writeManifest({
       ...preparedManifest,
@@ -666,7 +677,8 @@ export async function executeMatchRun(runId: string, jobs: JobRow[], mode?: stri
     });
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
-    await markAllFinished("error", errMsg);
+    recordRunOutcome(false, [errMsg]);
+    await markAllFailed(errMsg);
     await writeManifest({
       ...manifest,
       status: "failed",
@@ -697,44 +709,66 @@ export function killRun(runId: string): boolean {
 
 // --- Queue helpers ---
 
-const ENSEMBLE_SCORER_LABELS: Record<string, string> = {
-  "llama-4-maverick-17b-128e-instruct": "Maverick scorer",
-  "kimi-k2.6": "Kimi-K2.6 scorer",
-  "llama-3.3-nemotron-super-49b-v1.5": "Nemotron scorer",
-};
-
 function shortModelName(fullId: string): string {
   return fullId.split("/").pop() ?? fullId;
 }
 
 function buildSubtasks(mode: string): QueueSubtask[] {
   if (mode === "claude-ensemble") {
-    const scorerEnv = process.env.NVIDIA_ENSEMBLE_SCORERS || "meta/llama-4-maverick-17b-128e-instruct,moonshotai/kimi-k2.6,nvidia/llama-3.3-nemotron-super-49b-v1.5";
-    const synthEnv = process.env.NVIDIA_ENSEMBLE_SYNTHESIZER || "nvidia/llama-3.3-nemotron-super-49b-v1.5";
-    const scorerIds = ["scorer:maverick", "scorer:kimi", "scorer:nemotron"];
-    const scorerSubtasks = scorerEnv.split(",").map((m, i) => ({
-      id: scorerIds[i] ?? `scorer:${i}`,
-      label: `${shortModelName(m.trim())} (scorer)`,
+    const scorerSubtasks = ENSEMBLE_SCORERS.map((m) => ({
+      id: `scorer:${shortModelName(m)}`,
+      label: `${shortModelName(m)} (scorer)`,
       status: "todo" as QueueTaskStatus,
     }));
     return [
       ...scorerSubtasks,
-      { id: "synthesis", label: `${shortModelName(synthEnv)} (synthesis)`, status: "todo" },
+      { id: "synthesis", label: `${shortModelName(ENSEMBLE_SYNTHESIZER)} (synthesis)`, status: "todo" },
       { id: "discord", label: "Discord push", status: "todo" },
     ];
   }
-  const singleModel = process.env.NVIDIA_MODEL ?? "llama-4-maverick-17b-128e-instruct";
   return [
-    { id: "model:claude", label: `${shortModelName(singleModel)} (scorer)`, status: "todo" },
+    { id: "model:claude", label: `${shortModelName(SINGLE_MODEL)} (scorer)`, status: "todo" },
     { id: "discord", label: "Discord push", status: "todo" },
   ];
 }
 
-function scorerSubtaskId(modelName: string): string | null {
-  if (modelName.includes("maverick")) return "scorer:maverick";
-  if (modelName.includes("kimi")) return "scorer:kimi";
-  if (modelName.includes("nemotron")) return "scorer:nemotron";
-  return null;
+/** Jobs the matcher ruled out by their location: no model was called, so they say nothing about the models. */
+function ruledOutKeys(results: Array<Record<string, unknown>>): Set<string> {
+  return new Set(results.filter((row) => row.ruled_out_by_location).map((row) => `${row.provider}|${row.source_key}|${row.job_id}`));
+}
+
+/** Error of each row the matcher could not score, by job key. */
+function rowErrors(results: Array<Record<string, unknown>>): Map<string, string> {
+  const errors = new Map<string, string>();
+  for (const row of results) {
+    if (row.status === "ok") continue;
+    const error = row.error ?? (row.analysis as Record<string, unknown> | undefined)?.erreur ?? "Job failed in Python pipeline";
+    errors.set(`${row.provider}|${row.source_key}|${row.job_id}`, String(error));
+  }
+  return errors;
+}
+
+/**
+ * Queue item once its run is over. A job that failed while others of the same run succeeded
+ * is not retried automatically: a retry would score the whole run again.
+ */
+function finishedItem(item: QueueItem, scores: Map<string, number>, errors: Map<string, string>, ruledOut: Set<string>): QueueItem {
+  const finished_at = new Date().toISOString();
+  const score = scores.get(item.job_key);
+  const error = errors.get(item.job_key)
+    ?? (score === undefined ? "Not scored: filtered out before scoring, or empty job description" : undefined);
+  return {
+    ...item,
+    status: error === undefined ? "done" : "permanent_error",
+    error,
+    ...(score !== undefined ? { score } : {}),
+    subtasks: item.subtasks.filter((s) => s.id === "discord" || !ruledOut.has(item.job_key)).map((s) =>
+      error !== undefined
+        ? (s.status === "todo" || s.status === "running" ? { ...s, status: "error" as QueueTaskStatus, finished_at } : s)
+        : (s.id === "discord" ? { ...s, status: "done" as QueueTaskStatus, finished_at } : s),
+    ),
+    updated_at: finished_at,
+  };
 }
 
 // jobLabel matches the Python log format: "Company | Title"
@@ -754,6 +788,17 @@ function makeLogLineHandler(
       : current.subtasks;
     current = { ...current, ...patch, subtasks, updated_at: new Date().toISOString() };
     onUpdate(current);
+  };
+
+  // A fallback model has no subtask until it answers
+  const scorerFinished = (model: string, status: QueueTaskStatus): void => {
+    const id = `scorer:${model}`;
+    if (!current.subtasks.some((s) => s.id === id)) {
+      const at = current.subtasks.findIndex((s) => s.id === "synthesis");
+      const added: QueueSubtask = { id, label: `${model} (scorer)`, status };
+      current = { ...current, subtasks: [...current.subtasks.slice(0, at), added, ...current.subtasks.slice(at)] };
+    }
+    update({}, id, { status, finished_at: new Date().toISOString() });
   };
 
   return (line: string): void => {
@@ -781,20 +826,19 @@ function makeLogLineHandler(
     // scorer done
     const scorerDone = line.match(/\|\s*scorer\s+([\w\-./]+)\s*\|\s*avg=/i);
     if (scorerDone) {
-      const id = scorerSubtaskId(scorerDone[1]);
-      if (id) update({}, id, { status: "done", finished_at: new Date().toISOString() });
+      scorerFinished(scorerDone[1]!, "done");
       return;
     }
     // scorer error
     const scorerErr = line.match(/\|\s*scorer\s+([\w\-./]+)\s*\|\s*error[:\s]/i);
     if (scorerErr) {
-      const id = scorerSubtaskId(scorerErr[1]);
-      if (id) update({}, id, { status: "error", finished_at: new Date().toISOString() });
+      scorerFinished(scorerErr[1]!, "error");
       return;
     }
     // synthesizing
-    if (/\|\s*synthesizing/i.test(line)) {
-      update({}, "synthesis", { status: "running", started_at: new Date().toISOString() });
+    const synthesizing = line.match(/\|\s*synthesizing with ([\w\-./]+)/i);
+    if (synthesizing) {
+      update({}, "synthesis", { label: `${synthesizing[1]} (synthesis)`, status: "running", started_at: new Date().toISOString() });
       return;
     }
     // synthesis done

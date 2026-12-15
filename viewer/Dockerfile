@@ -10,7 +10,8 @@ RUN npm run build
 
 FROM node:20-alpine AS runtime
 WORKDIR /app
-RUN apk add --no-cache python3 py3-requests py3-yaml
+RUN apk add --no-cache python3 py3-pip py3-requests py3-yaml && \
+    pip install --no-cache-dir --break-system-packages "json-repair>=0.30,<1"
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY public ./public

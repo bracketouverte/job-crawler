@@ -74,6 +74,32 @@ Complete parameter list:
 --retries <n>            Transient retry count (default: 2)
 ```
 
+#### Find new companies
+
+From the repository root. `find` compares the latest Common Crawl index with the lists in `sources/` and with `crawler/state/exclude.jsonl` (`find --crawls 3` covers three months; running it again reuses what is already downloaded). The second command crawls the candidates in folders of their own. It leaves `candidates/workday.json` out, because Workday refuses bulk checks. Then `add` appends the companies that answered with at least one job.
+
+```bash
+work="$PWD/crawler/output/discovery"
+mkdir -p "$work/state" "$work/output"
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo python:3.12-slim \
+  python crawler/discover_companies.py find
+
+docker build -t job-crawler-discovery ./crawler
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v "$work/candidates:/data/sources:ro" -v "$work/state:/app/state" -v "$work/output:/app/output" \
+  job-crawler-discovery --sources /data/sources --concurrency 8 \
+  --providers ashby,bamboohr,greenhouse,icims,lever,smartrecruiters,teamtailor,workable \
+  --out /app/output/jobs.jsonl --report /app/output/report.json
+
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo python:3.12-slim \
+  python crawler/discover_companies.py add --report crawler/output/discovery/output/report.json \
+  --jobs crawler/output/discovery/output/jobs.jsonl
+```
+
+#### Add one company yourself
+
+In the viewer, **Add a company** gives a button for your bookmarks bar. Clicked on a career page, it finds the job board behind it and adds the company to `sources/`. Its jobs come with the next crawl.
+
 ### 3. Parse a job posting URL
 
 ```bash
@@ -100,9 +126,11 @@ docker compose run --rm matcher \
   -p /app
 ```
 
-The default quick-fit pipeline uses `meta/llama-4-maverick-17b-128e-instruct`. A separate full-fit ensemble pipeline is available under `matcher/ensemble_runner.py` for multi-model scoring plus synthesis.
+Models and their fallback order are defined in `matcher/models.json`. A separate full-fit ensemble pipeline is available under `matcher/ensemble_runner.py` for multi-model scoring plus synthesis.
 
 `CAREER_OPS_DIR` is configured in `.env` and `.env.example`, so each user can choose their own local folder name under `matcher/`. Those generated profile files are intentionally not tracked in Git.
+
+To avoid keeping a copy, point the matcher at a career-ops checkout, mounted read-only: set `CAREER_OPS_HOST_DIR` to its absolute path and `CAREER_OPS_DIR=/career-ops`. Only the parts useful for scoring are sent to the LLM; the list is in `matcher/profile_source.py`.
 
 ### 5. Start the local viewer
 

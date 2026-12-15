@@ -723,6 +723,71 @@ def evaluate_location_compatibility(candidate: dict, job: dict) -> dict:
     }
 
 
+# Whole names only, for foreign_location(). Georgia and Jersey are left out: they are also American places.
+_COUNTRY_NAMES: set[str] = {alias.replace(".", "") for aliases in COUNTRY_ALIASES.values() for alias in aliases} | {
+    "albania", "argentina", "bangladesh", "belgium", "bulgaria", "chile", "china", "colombia", "costa rica", "croatia", "cyprus",
+    "czech republic", "czechia", "denmark", "egypt", "emea", "estonia", "eu", "europe", "european union", "finland", "greece",
+    "hong kong", "hungary", "iceland", "indonesia", "italy", "kenya", "latvia", "lithuania", "luxembourg", "malaysia", "malta",
+    "morocco", "new zealand", "nigeria", "norway", "pakistan", "peru", "philippines", "saudi arabia", "scotland", "serbia",
+    "slovakia", "slovenia", "south africa", "south korea", "sri lanka", "sweden", "switzerland", "taiwan", "thailand",
+    "tunisia", "turkey", "ukraine", "united arab emirates", "uruguay", "vietnam", "wales",
+}
+_LOCATION_FILLER_RE = re.compile(r"\b(?:remote|fully|100%|hybrid|on-?site|only|within|based|in|the)\b|\W+$|^\W+", flags=re.I)
+
+
+def _is_foreign(location: str, home: set[str]) -> bool:
+    """True if every part of the location reads entirely as "[one city,] foreign country"."""
+    if re.search(r"\b(?:exclu|except|outside|not\b|non\b|no\b)", location, flags=re.I):
+        return False
+    for part in re.split(r"[;|/•&\n]|\b(?:or|and)\b", location, flags=re.I):
+        # "NYC, Remote - Canada" names two places
+        if re.search(r"\w.*\bremote\b.*\w", part, flags=re.I) and len(re.findall(r"[,():–—-]", part)) > 1:
+            return False
+        words = [re.sub(r"\s+", " ", _LOCATION_FILLER_RE.sub(" ", word).replace(".", "")).strip(" \t-–—").lower()
+                 for word in re.split(r"[,():–—-]", re.sub(r"on-site", "onsite", part, flags=re.I))]
+        words = [word for word in words if word]
+        if any(word in home for word in words):
+            return False
+        unknown = [index for index, word in enumerate(words) if word not in _COUNTRY_NAMES]
+        # One unknown word is taken for a city when its country follows. "Boston, London, UK" has two.
+        # "Singapore, Orchard Road, Singapore": a street or city between twice the same country.
+        framed = len(words) == 3 and words[0] == words[2] and unknown == [1]
+        if not words or len(unknown) == len(words) or (unknown and unknown != [0] and not framed):
+            return False
+        if unknown and (words[unknown[0]] in US_STATE_NAMES or re.search(r"america|anywhere|world|global|international|states", words[unknown[0]])):
+            return False
+    return True
+
+
+def _home_country(profile_yml: str) -> str | None:
+    """Country of residence, from location.country. None when missing or contradicted by candidate.location."""
+    data = _yaml_safe_load(profile_yml)
+    location, candidate = data.get("location"), data.get("candidate")
+    country = str(location.get("country") or "").strip().lower().replace(".", "") if isinstance(location, dict) else ""
+    code = next((code for code, aliases in COUNTRY_ALIASES.items() if country in [a.replace(".", "") for a in aliases]), None)
+    stated = _country_codes_in_text(str(candidate.get("location") or "")) if isinstance(candidate, dict) else []
+    if code != "US" and isinstance(candidate, dict) and _us_regions_in_text(str(candidate.get("location") or ""), include_ambiguous=False):
+        return None
+    return None if stated and stated != [code] else code
+
+
+def foreign_location(locations: list, profile_yml: str) -> str | None:
+    """
+    Reason why the ad's location fields rule the candidate out, or None.
+
+    `locations` holds each value known for the ad: all must be foreign. Any doubt returns None, so that
+    the models decide: losing a good ad costs more than scoring a bad one.
+    """
+    home = _home_country(profile_yml)
+    known = [str(location).strip() for location in locations if location and str(location).strip()]
+    if not home or not known:
+        return None
+    names = {alias.replace(".", "") for alias in COUNTRY_ALIASES[home]}
+    if not all(_is_foreign(location, names) for location in known):
+        return None
+    return f"Job location is {known[0]}; candidate is in {COUNTRY_NAMES[home]}."
+
+
 def match_tools(jd_tools: list[str], candidate_tools: list[str]) -> list[dict]:
     """Match JD tools against candidate tools list."""
     candidate_keys = {_normalize_key(t): t for t in candidate_tools}

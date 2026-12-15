@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { Provider, providers, SourceEntry, SourceFile } from "./types.js";
+import { Provider, providers, SourceEntry, SourceFile, IdentifierSource } from "./types.js";
 
 const providerSet = new Set<string>(providers);
 
@@ -10,6 +10,11 @@ export function sourceKey(provider: Provider, source: SourceEntry): string {
     return source.identifier;
   }
   return `${source.tenant}/${source.shard}/${source.site}`;
+}
+
+/** "acme" for both "acme" and "careers-acme" */
+export function icimsSlug(identifier: string): string {
+  return identifier.replace(/^(?:careers-)+/, "").replace(/^-+/, "");
 }
 
 export function isProvider(value: string): value is Provider {
@@ -49,14 +54,19 @@ export async function loadSourceFile(sourcesDir: string, provider: Provider): Pr
   if (!Array.isArray(parsed.companies)) {
     throw new Error(`${file} must contain a companies array`);
   }
-  for (const key of ["url_template", "jobid_template"]) {
-    if (parsed[key as keyof SourceFile] !== undefined && typeof parsed[key as keyof SourceFile] !== "string") {
-      throw new Error(`${file}.${key} must be a string when present`);
-    }
+  if (parsed.url_template !== undefined && typeof parsed.url_template !== "string") {
+    throw new Error(`${file}.url_template must be a string when present`);
   }
 
   for (const [index, source] of parsed.companies.entries()) {
     validateSource(provider, source, `${file} companies[${index}]`);
+  }
+
+  if (provider === "icims") {
+    // The same site is listed twice, as "acme" and "careers-acme". Its jobs are stored under "acme".
+    const slugs = new Set((parsed.companies as IdentifierSource[]).map((source) => icimsSlug(source.identifier)));
+    slugs.delete("");
+    parsed.companies = [...slugs].map((identifier) => ({ identifier }));
   }
 
   return parsed as SourceFile;

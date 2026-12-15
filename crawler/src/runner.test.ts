@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import Database from "better-sqlite3";
 import { runCrawler } from "./runner.js";
 
 test("runCrawler writes JSONL and report while isolating failures", async () => {
@@ -159,14 +160,14 @@ test("runCrawler filters jobs by updated_at age when maxAgeHours is set", async 
   }
 });
 
-test("runCrawler passes SmartRecruiters source templates to provider", async () => {
+test("runCrawler uses the SmartRecruiters list template, and links to the public ad", async () => {
   const dir = await mkdtemp(join(tmpdir(), "crawler-test-"));
   const sources = join(dir, "sources");
   await mkdir(sources);
   await writeFile(join(sources, "smartrecruiters.json"), JSON.stringify({
     provider: "smartrecruiters",
     url_template: "https://example.test/sr/{identifier}/postings",
-    jobid_template: "https://example.test/jobs/{identifier}/{job_id}",
+    jobid_template: "https://api.example.test/{identifier}/{job_id}", // older source files still have it
     companies: [{ identifier: "acme" }]
   }));
 
@@ -203,7 +204,7 @@ test("runCrawler passes SmartRecruiters source templates to provider", async () 
 
     const jsonl = await readFile(out, "utf8");
     assert.match(jsonl, /Smart Job/);
-    assert.match(jsonl, /https:\/\/example.test\/jobs\/acme\/sr-1/);
+    assert.match(jsonl, /https:\/\/jobs.smartrecruiters.com\/acme\/sr-1/);
     assert.equal(report.providers.smartrecruiters.succeeded, 1);
     assert.equal(report.total_jobs, 1);
   } finally {
@@ -289,6 +290,46 @@ test("runCrawler syncs a persistent catalog across runs", async () => {
     assert.equal(secondCatalog[0]?.title, "Job B Updated");
     assert.equal(secondCatalog[0]?.first_seen_at, firstJobB.first_seen_at);
     assert.notEqual(secondCatalog[0]?.last_seen_at, firstJobB.last_seen_at);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a source that does not answer keeps its jobs in the catalog", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "crawler-test-"));
+  const sources = join(dir, "sources");
+  await mkdir(sources);
+  await writeFile(join(sources, "lever.json"), JSON.stringify({
+    provider: "lever",
+    companies: [{ identifier: "answers" }, { identifier: "refuses" }, { identifier: "closed" }]
+  }));
+  const catalogDbFile = join(dir, "state", "catalog.sqlite");
+  await mkdir(join(dir, "state"));
+
+  let secondRun = false;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (secondRun && url.includes("/refuses?")) return new Response("slow down", { status: 429 });
+    if (secondRun && url.includes("/closed?")) return new Response("not found", { status: 404 });
+    const ids = secondRun ? ["2"] : ["1", "2"];
+    return new Response(JSON.stringify(ids.map((id) => ({ id, text: "Engineer", hostedUrl: `https://jobs.lever.co/${id}` }))), { status: 200 });
+  };
+
+  try {
+    for (const second of [false, true]) {
+      secondRun = second;
+      await new Promise((resolve) => setTimeout(resolve, 5)); // the start time identifies the run
+      await runCrawler({
+        sourcesDir: sources, selectedProviders: ["lever"], concurrency: 1, outFile: join(dir, "out", "jobs.jsonl"),
+        reportFile: join(dir, "out", "report.json"), catalogDbFile, progressEveryMs: 0, providerConcurrency: {}, timeoutMs: 1000, retries: 0
+      });
+    }
+    const db = new Database(catalogDbFile, { readonly: true });
+    const rows = db.prepare("SELECT source_key, job_id FROM catalog_jobs ORDER BY 1, 2").raw().all();
+    db.close();
+    assert.deepEqual(rows, [["answers", "2"], ["refuses", "1"], ["refuses", "2"]]);
   } finally {
     globalThis.fetch = originalFetch;
     await rm(dir, { recursive: true, force: true });

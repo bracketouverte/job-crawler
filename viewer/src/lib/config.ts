@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
-import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import type { CartJobPayload } from "./types.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -13,8 +13,16 @@ export const HIDDEN_JOBS_PATH = process.env.HIDDEN_JOBS_PATH ?? join(STATE_DIR, 
 export const SCORE_NOTIFICATIONS_PATH = process.env.SCORE_NOTIFICATIONS_PATH ?? join(STATE_DIR, "score-notifications.json");
 export const RETRY_QUEUE_PATH = process.env.RETRY_QUEUE_PATH ?? join(STATE_DIR, "retry-queue.json");
 export const MATCHER_DIR = process.env.MATCHER_DIR ?? "/matcher";
+export const DISCOVER_SCRIPT = process.env.DISCOVER_SCRIPT ?? "/repo/crawler/discover_companies.py";
 export const PYTHON_BIN = process.env.PYTHON_BIN ?? "python3";
-export const CAREER_OPS_DIR = process.env.CAREER_OPS_DIR?.trim() ?? "career-ops";
+export const PROFILE_DIR = resolve(MATCHER_DIR, process.env.CAREER_OPS_DIR?.trim() || "career-ops");
+// Same source and overrides as matcher/model_pool.py
+const modelConfig = JSON.parse(readFileSync(join(MATCHER_DIR, "models.json"), "utf-8")) as { pool: string[]; scorers: number };
+const envScorers = (process.env.NVIDIA_ENSEMBLE_SCORERS ?? "").split(",").map((m) => m.trim()).filter(Boolean);
+export const ENSEMBLE_SCORERS = envScorers.length > 0 ? [...new Set(envScorers)] : modelConfig.pool.slice(0, modelConfig.scorers);
+export const ENSEMBLE_SYNTHESIZER = process.env.NVIDIA_ENSEMBLE_SYNTHESIZER?.trim() || modelConfig.pool[0]!;
+export const SINGLE_MODEL = process.env.NVIDIA_MODEL?.trim() || modelConfig.pool[0]!;
+export const MODEL_HEALTH_PATH = process.env.MODEL_HEALTH_PATH ?? join(STATE_DIR, "model-health.json");
 export const LOGO_DEV_PUBLISHABLE_KEY = process.env.LOGO_DEV_PUBLISHABLE_KEY?.trim() ?? "";
 export const LOGO_DEV_SECRET_KEY = process.env.LOGO_DEV_SECRET_KEY?.trim() ?? "";
 export const PORT = parseInt(process.env.PORT ?? "3000", 10);
@@ -36,9 +44,10 @@ export const LOGO_CACHE_MAX = 2000;
 // Parse user location city from profile.yml without a YAML dependency
 export const USER_LOCATION = (() => {
   try {
-    const root = CAREER_OPS_DIR.startsWith("/") ? CAREER_OPS_DIR : join(MATCHER_DIR, CAREER_OPS_DIR);
-    const text = readFileSync(join(root, "profile.yml"), "utf-8");
-    const m = text.match(/^\s*city:\s*["']?(.+?)["']?\s*$/m);
+    const liveProfile = join(PROFILE_DIR, "config", "profile.yml"); // career-ops checkout
+    const text = readFileSync(existsSync(liveProfile) ? liveProfile : join(PROFILE_DIR, "profile.yml"), "utf-8");
+    const location = text.match(/^location:[^\n]*\n(?:(?:[ \t]+[^\n]*|#[^\n]*)?(?:\n|$))*/m)?.[0] ?? "";
+    const m = location.match(/^\s*city:\s*["']?(.+?)["']?\s*$/m);
     return m ? m[1]!.trim() : "";
   } catch {
     return "";

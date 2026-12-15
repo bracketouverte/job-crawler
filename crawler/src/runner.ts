@@ -5,7 +5,7 @@ import { CatalogStore } from "./catalog-store.js";
 import { loadDeadSlugs, markDead } from "./dead-slugs.js";
 import { HttpError, createHttpClient } from "./http.js";
 import { crawlerByProvider } from "./providers/index.js";
-import { isProvider, loadSourceFile, sourceKey } from "./source-loader.js";
+import { icimsSlug, isProvider, loadSourceFile, sourceKey } from "./source-loader.js";
 import { CrawlFailure, CrawlReport, NormalizedJob, Provider, ProviderStats, providers, SourceEntry } from "./types.js";
 
 export type RunOptions = {
@@ -32,7 +32,6 @@ type WorkItem = {
   provider: Provider;
   source: SourceEntry;
   urlTemplate?: string;
-  jobIdTemplate?: string;
 };
 
 export async function runCrawler(options: RunOptions): Promise<CrawlReport> {
@@ -64,8 +63,7 @@ export async function runCrawler(options: RunOptions): Promise<CrawlReport> {
       providerItems.push({
         provider,
         source,
-        urlTemplate: sourceFile.url_template,
-        jobIdTemplate: sourceFile.jobid_template
+        urlTemplate: sourceFile.url_template
       });
     }
     itemsByProvider.set(provider, providerItems);
@@ -117,6 +115,7 @@ export async function runCrawler(options: RunOptions): Promise<CrawlReport> {
       }
 
       try {
+        let complete = true;
         const jobs = await providerLimiters[item.provider].run(async () => {
           const fetchedAt = new Date().toISOString();
           return crawler.crawl(item.source, {
@@ -124,11 +123,17 @@ export async function runCrawler(options: RunOptions): Promise<CrawlReport> {
             fetchedAt: () => fetchedAt,
             maxJobsPerSource: options.maxJobsPerSource,
             urlTemplate: item.urlTemplate,
-            jobIdTemplate: item.jobIdTemplate
+            markIncomplete: (reason) => {
+              complete = false;
+              console.error(JSON.stringify({ event: "incomplete", provider: item.provider, source_key: key, reason }));
+            }
           });
         });
         if (catalogStore !== undefined) {
           catalogStore.recordJobs(jobs, startedAt);
+          if (complete) {
+            catalogStore.removeMissingJobs(item.provider, key, startedAt);
+          }
         }
 
         let emitted = 0;
@@ -149,8 +154,10 @@ export async function runCrawler(options: RunOptions): Promise<CrawlReport> {
         stats[item.provider].jobs += emitted;
       } catch (error) {
         recordFailure(failures, stats[item.provider], item.provider, key, error);
-        if (stateDir && error instanceof HttpError && error.status !== undefined) {
-          markDead(stateDir, item.provider, key, error.status);
+        if (stateDir && error instanceof HttpError && !error.blocked && error.status !== undefined) {
+          if (markDead(stateDir, item.provider, key, error.status)) {
+            catalogStore?.removeMissingJobs(item.provider, key, startedAt);
+          }
         }
       } finally {
         completed += 1;
@@ -162,7 +169,6 @@ export async function runCrawler(options: RunOptions): Promise<CrawlReport> {
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
     if (catalogStore !== undefined) {
-      catalogStore.finalizeRun(startedAt);
       if (options.catalogFile !== undefined) {
         await catalogStore.exportJsonl(options.catalogFile);
       }
@@ -330,7 +336,7 @@ async function loadExcludedSources(file: string | undefined): Promise<Set<string
 }
 
 function exclusionKey(provider: Provider, key: string): string {
-  return `${provider}:${key}`;
+  return `${provider}:${provider === "icims" ? icimsSlug(key) : key}`;
 }
 
 function isFreshEnough(updatedAt: string | null, minUpdatedAtMs: number): boolean {

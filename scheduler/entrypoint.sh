@@ -38,9 +38,18 @@ run_crawler() {
   echo "[SCHEDULER] Crawler done."
 }
 
+# A crawl can last longer than the time between two checks.
+crawl_running() {
+  [ -n "$(docker ps -q --filter label=com.docker.compose.service=crawler --filter "label=com.docker.compose.project.working_dir=${PROJECT_DIR}")" ]
+}
+
 maybe_run() {
+  if crawl_running; then
+    echo "[SCHEDULER] A crawl is still running, skipping."
+    return
+  fi
   minutes=$(last_run_minutes_ago)
-  if [ "$minutes" -lt 110 ]; then
+  if [ "$minutes" -lt 180 ]; then
     echo "[SCHEDULER] Last run was ${minutes}m ago, skipping."
     return
   fi

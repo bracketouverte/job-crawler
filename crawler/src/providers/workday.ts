@@ -1,4 +1,5 @@
-import { compactObjectStrings, firstString, joinStrings } from "../normalizers.js";
+import { compactObjectStrings, firstString, joinStrings, requireList } from "../normalizers.js";
+import { readAllPages } from "../pagination.js";
 import { CrawlContext, NormalizedJob, ProviderCrawler, SourceEntry, WorkdaySource } from "../types.js";
 
 type WorkdayResponse = {
@@ -19,33 +20,31 @@ type WorkdayJob = {
 };
 
 const pageLimit = 20;
-const maxPagesPerSource = 1000;
 
 export const workdayCrawler: ProviderCrawler = {
   provider: "workday",
   async crawl(source: SourceEntry, context: CrawlContext): Promise<NormalizedJob[]> {
     const workday = source as WorkdaySource;
-    const jobs: WorkdayJob[] = [];
-
-    for (let offset = 0; offset < pageLimit * maxPagesPerSource; offset += pageLimit) {
-      const page = await fetchPage(workday, offset, context);
-      const postings = page.jobPostings ?? [];
-      jobs.push(...postings);
-
-      const total = typeof page.total === "number" ? page.total : undefined;
-      if (context.maxJobsPerSource !== undefined && jobs.length >= context.maxJobsPerSource) {
-        break;
-      }
-      if (postings.length < pageLimit || (total !== undefined && offset + postings.length >= total)) {
-        break;
-      }
-    }
+    const jobs = await readAllPages<WorkdayJob>({
+      fetchPage: async (offset) => {
+        const { jobPostings, total } = await fetchPage(workday, offset, context);
+        return { items: requireList<WorkdayJob>(jobPostings, "jobPostings"), total: typeof total === "number" ? total : undefined };
+      },
+      id: workdayJobId,
+      pageSize: pageLimit,
+      maxItems: context.maxJobsPerSource,
+      totalCap: 2000,
+      markIncomplete: context.markIncomplete
+    });
 
     const key = `${workday.tenant}/${workday.shard}/${workday.site}`;
-    const jobsToReturn = context.maxJobsPerSource === undefined ? jobs : jobs.slice(0, context.maxJobsPerSource);
-    return jobsToReturn.map((job) => normalizeWorkdayJob(workday, key, job, context.fetchedAt()));
+    return jobs.map((job) => normalizeWorkdayJob(workday, key, job, context.fetchedAt()));
   }
 };
+
+function workdayJobId(job: WorkdayJob): string {
+  return firstString(job.jobId, job.id, job.externalPath, job.title) ?? "unknown";
+}
 
 async function fetchPage(source: WorkdaySource, offset: number, context: CrawlContext): Promise<WorkdayResponse> {
   const url = `https://${source.tenant}.${source.shard}.myworkdayjobs.com/wday/cxs/${source.tenant}/${source.site}/jobs`;
@@ -63,7 +62,7 @@ export function normalizeWorkdayJob(
   job: WorkdayJob,
   fetchedAt: string
 ): NormalizedJob {
-  const id = firstString(job.jobId, job.id, job.externalPath, job.title) ?? "unknown";
+  const id = workdayJobId(job);
   const externalPath = firstString(job.externalPath);
   
   // Reconstruct full job URL with locale and site

@@ -4,42 +4,43 @@ Ensemble fit analyzer: runs 3 scorer models in parallel per JD, then synthesizes
 with DeepSeek. Accepts the same --jobs-jsonl / --results-jsonl interface as
 job_fit_analyzer.py so server.ts can call it as a drop-in replacement.
 """
-import os, sys, json, time, re, argparse, concurrent.futures
+import os, sys, json, time, re, argparse, concurrent.futures, hashlib
 from pathlib import Path
 import requests
 
 try:
+    from ad_quotes import TEXT_GROUPS, add_gap_once, normalize_quote_items, posting_quote_source, with_inline_quotes
     from matching_intelligence import (
         build_match_context,
         build_match_context_from_profile_data,
         build_profile_text,
+        foreign_location,
         format_match_context,
     )
-    from job_post_parser import to_jsonld
+    from profile_source import load_profile
+    from model_pool import (
+        MIN_SCORERS, SCORERS, SYNTHESIZER, InvalidAnswer, ModelUnavailable, check_analysis, read_content, with_fallbacks,
+    )
 except ImportError:  # pragma: no cover - package import path
+    from .ad_quotes import TEXT_GROUPS, add_gap_once, normalize_quote_items, posting_quote_source, with_inline_quotes
     from .matching_intelligence import (
         build_match_context,
         build_match_context_from_profile_data,
         build_profile_text,
+        foreign_location,
         format_match_context,
     )
-    from .job_post_parser import to_jsonld
+    from .profile_source import load_profile
+    from .model_pool import (
+        MIN_SCORERS, SCORERS, SYNTHESIZER, InvalidAnswer, ModelUnavailable, check_analysis, read_content, with_fallbacks,
+    )
 
 BASE_DIR = Path(__file__).parent
-DEFAULT_PROFILE_DIR = "career-ops"
-USE_JSONLD_INPUT = os.environ.get("USE_JSONLD_INPUT", "").lower() in ("1", "true", "yes")
+DEFAULT_PROFILE_DIR = os.environ.get("CAREER_OPS_DIR") or "career-ops"
 
 API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
 
 
-def _first_target_role(profile_data: dict) -> str:
-    """Extract the first primary target role from profile.yml text (no YAML dep)."""
-    text = (profile_data or {}).get("profile.yml", "")
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("- ") and stripped[2:].strip().startswith('"'):
-            return stripped[2:].strip().strip('"')
-    return ""
 DEFAULT_NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
 
@@ -62,24 +63,6 @@ def chat_completions_url():
 
 
 CHAT_COMPLETIONS_URL = chat_completions_url()
-DEFAULT_SCORERS = [
-    "meta/llama-4-maverick-17b-128e-instruct",
-    "moonshotai/kimi-k2.6",
-    "nvidia/llama-3.3-nemotron-super-49b-v1.5",
-]
-DEFAULT_SYNTHESIZER = "nvidia/llama-3.3-nemotron-super-49b-v1.5"
-
-
-def csv_env(name, default):
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return default
-    values = [item.strip() for item in raw.split(",") if item.strip()]
-    return values or default
-
-
-SCORERS = csv_env("NVIDIA_ENSEMBLE_SCORERS", DEFAULT_SCORERS)
-SYNTHESIZER = os.environ.get("NVIDIA_ENSEMBLE_SYNTHESIZER", DEFAULT_SYNTHESIZER).strip() or DEFAULT_SYNTHESIZER
 
 _PRE_SCORING_CHECKS = """
 === PRE-SCORING CHECKS (apply before assigning dimension scores) ===
@@ -99,6 +82,10 @@ Check C — Explicit must-have requirements with no CV evidence:
 - 1 unmet hard requirement → reduce requirements_coverage by 0.75. Add to gaps with severity: high.
 - Do NOT use transferable skills to satisfy a hard requirement. Example: "3+ years managing eCommerce websites" is NOT satisfied by B2B SaaS experience.
 
+Culture-fit guard — apply before finalizing any blocker:
+- If a requirement uses language indicating personal passion or values — "passionate about", "love", "care about", "genuine interest in", "enthusiasm for", "excited by", "belief in", "connects with" — it is a CULTURE FIT signal, NOT a hard requirement.
+- Never create a hard blocker from a culture-fit signal. Add it to gaps with blocker: false, severity: low. This applies even if the JD says "required".
+
 Check D — Geographic eligibility:
 - Use the structured match context supplied with the JD. It was extracted generically from the candidate profile and JD.
 - If matches.location.status is incompatible → cap workplace_fit at 1.5 and add a blocker with the structured reason.
@@ -106,8 +93,18 @@ Check D — Geographic eligibility:
 - Do not infer job location from compensation notes. Compensation geography is not the same as work eligibility.
 - Excluded regions only block the candidate if they overlap the candidate's extracted region(s).
 
+Check E — Niche domain screening risk:
+- Identify whether this role is in a specialist niche where recruiters screen on domain fluency BEFORE technical fit.
+- Niche domains: cannabis/regulated substances, ad tech/programmatic/identity resolution/addressability, trucking/fleet/telematics/IoT logistics, wellness coaching platforms requiring personal passion, investment banking/capital markets/buy-side research, legaltech, govtech, edtech platforms explicitly requiring coding PMs.
+- Trigger ONLY when ALL THREE: (1) role is clearly in one of these niches, (2) JD signals domain fluency as differentiator via niche-specific terminology, (3) candidate has NO direct niche experience.
+- If triggered → reduce target_alignment by 0.75 (subtract, don't cap). Add to gaps with blocker: false, severity: medium: "Niche domain gap: [domain] — recruiter screening risk." Do NOT add to blockers.
+- When in doubt, do NOT trigger.
+
 === END PRE-SCORING CHECKS ===
 """
+
+_QUOTE_RULE = """
+ad_quote = the exact sentence of the ad that states the requirement this item is about; "" if the ad does not state it. Keep excerpts under 200 characters."""
 
 SCORER_SYSTEM = """You are a senior technical recruiting evaluator. Evaluate the job posting against the candidate profile.
 """ + _PRE_SCORING_CHECKS + """
@@ -123,14 +120,14 @@ Return ONLY valid JSON, no markdown, no explanation:
     "workplace_fit": {"score": 4.0, "reason": "..."},
     "requirements_coverage": {"score": 4.0, "reason": "..."}
   },
-  "forces": ["...", "...", "..."],
-  "faiblesses": ["...", "..."],
+  "forces": [{"text": "SQL experience", "ad_quote": "You will analyze customer data with SQL."}],
+  "faiblesses": [{"text": "Limited payroll experience", "ad_quote": "Payroll experience is preferred."}],
   "tool_match": [{"tool": "...", "profile_evidence": "...", "strength": "direct", "importance": "important"}],
-  "blockers": [],
+  "blockers": [{"text": "Outside hiring region", "ad_quote": "Applicants must live in Europe."}],
   "verdict": "yes",
   "remarques": "..."
 }
-Scores 1.0-5.0."""
+Scores 1.0-5.0.""" + _QUOTE_RULE
 
 SYNTHESIS_SYSTEM = """You are a senior technical recruiting evaluator synthesizing multiple independent analyses of the same candidate + job.
 """ + _PRE_SCORING_CHECKS + """
@@ -138,7 +135,7 @@ Synthesis rules:
 - If models agree on a score (within 0.5), use that score.
 - If models diverge, reason through which is most accurate; explain in the reason field.
 - A model that ignored a pre-scoring check (e.g. scored high despite an unmet must-have) is wrong — override it.
-- Merge forces/faiblesses/blockers: keep unique insights, remove duplicates.
+- Merge forces/faiblesses/blockers: keep unique insights and their supporting ad quotes, remove duplicates.
 - Write remarques integrating the best insight from each model.
 
 Return ONLY valid JSON, no markdown, no explanation:
@@ -153,46 +150,52 @@ Return ONLY valid JSON, no markdown, no explanation:
     "workplace_fit": {"score": 4.0, "reason": "..."},
     "requirements_coverage": {"score": 4.0, "reason": "..."}
   },
-  "forces": ["...", "...", "..."],
-  "faiblesses": ["...", "..."],
+  "forces": [{"text": "SQL experience", "ad_quote": "You will analyze customer data with SQL."}],
+  "faiblesses": [{"text": "Limited payroll experience", "ad_quote": "Payroll experience is preferred."}],
   "tool_match": [{"tool": "...", "profile_evidence": "...", "strength": "direct", "importance": "important"}],
-  "blockers": [],
+  "blockers": [{"text": "Outside hiring region", "ad_quote": "Applicants must live in Europe."}],
   "verdict": "yes",
   "remarques": "..."
 }
-Scores 1.0-5.0."""
+Scores 1.0-5.0.""" + _QUOTE_RULE
 
 
 def log(msg):
-    print(msg, file=sys.stderr, flush=True)
-
-
-def load_profile(profile_dir):
-    files = ["profile.yml", "portals.yml", "cv.md", "_profile.md"]
-    root = Path(profile_dir) if Path(profile_dir).is_absolute() else BASE_DIR / profile_dir
-    data = {}
-    for f in files:
-        p = root / f
-        data[f] = p.read_text(encoding="utf-8") if p.exists() else f"File {f} not found"
-    return data
+    # One write per line: the viewer parses them, and scorers log from parallel threads
+    print(f"{msg}\n", end="", file=sys.stderr, flush=True)
 
 
 # build_profile_text is imported from matching_intelligence
 
 
 def strip_json(content):
+    from json_repair import repair_json
     content = re.sub(r"^```(?:json)?\s*", "", content.strip())
     content = re.sub(r"\s*```$", "", content.strip())
+    # Nemotron thinking=on often prefixes the JSON block with prose — skip to first {
+    brace = content.find("{")
+    if brace > 0:
+        content = content[brace:]
     try:
         return json.loads(content)
-    except Exception:
-        m = re.search(r"\{.*\}", content, re.DOTALL)
-        if m:
-            return json.loads(m.group())
-        raise
+    except json.JSONDecodeError:
+        # Fall back to json_repair for Nemotron artifacts (trailing commas, bare newlines in strings, etc.)
+        repaired = repair_json(content, return_objects=True)
+        if isinstance(repaired, dict):
+            return repaired
+        raise ValueError(f"json_repair could not recover a dict from response")
 
 
-def call_model(model, system, user_content, max_tokens=2000, temperature=0.2, retries=3):
+def parse_analysis(raw, source):
+    """strip_json() plus a validity check: it happily repairs a partial answer."""
+    return check_analysis(normalize_quote_items(strip_json(raw), source))
+
+
+# Reasoning models spend 4-8k tokens thinking before the JSON; a lower limit truncates them.
+MAX_OUTPUT_TOKENS = 12000
+
+
+def call_model(model, system, user_content, max_tokens=MAX_OUTPUT_TOKENS, temperature=0.2, retries=3):
     payload = {
         "model": model,
         "messages": [
@@ -202,20 +205,13 @@ def call_model(model, system, user_content, max_tokens=2000, temperature=0.2, re
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
-    # nemotron-super returns content=null unless thinking mode is explicitly on
-    if "nemotron-super" in model:
-        payload["nvext"] = {"thinking": "on"}
     headers = {"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"}
     for attempt in range(1, retries + 1):
         try:
             r = requests.post(CHAT_COMPLETIONS_URL, headers=headers, json=payload, timeout=180)
-            r.raise_for_status()
-            msg = r.json()["choices"][0]["message"]
-            # nemotron-super with thinking=on puts output in content; fallback to reasoning_content
-            content = msg.get("content") or msg.get("reasoning_content", "") or ""
-            if not content.strip():
-                raise ValueError("empty response content from model")
-            return content
+            return read_content(r, model)
+        except (ModelUnavailable, InvalidAnswer, requests.exceptions.Timeout):
+            raise  # retrying costs minutes for nothing: let the caller use another model
         except Exception as e:
             if attempt == retries:
                 raise
@@ -295,13 +291,11 @@ def _remove_softened_tool_blockers(analysis, jd_text):
     if not demoted:
         return
     analysis["blockers"] = kept_blockers
-    gaps = analysis.setdefault("gaps", [])
-    existing = {str(g.get("gap", "")).strip().lower() for g in gaps if isinstance(g, dict)}
     for b in demoted:
         gap_text = str(b).replace("Unmet hard requirement: ", "Tool ramp-up: ").replace("Hard requirement unmet: ", "Tool ramp-up: ")
-        if gap_text.lower() not in existing:
-            gaps.append({"gap": gap_text, "severity": "low", "blocker": False,
-                         "mitigation": "JD uses softening language ('tools like X') — direct tool experience not strictly required."})
+        add_gap_once(analysis, {"gap": gap_text, "severity": "low", "blocker": False,
+                                "ad_quote": analysis.get("blocker_quotes", {}).get(b, ""),
+                                "mitigation": "JD uses softening language ('tools like X') — direct tool experience not strictly required."})
 
 
 def _remove_consulting_false_positive(analysis, jd_text):
@@ -375,22 +369,22 @@ def apply_match_guardrails(analysis, match_context):
 
 
 def _scorer_cache_path(cache_dir, job_id, model):
-    safe_model = re.sub(r"[^a-zA-Z0-9_\-]", "_", model)
-    safe_job = re.sub(r"[^a-zA-Z0-9_\-]", "_", str(job_id))
-    return Path(cache_dir) / f"{safe_job}__{safe_model}.json"
+    return Path(cache_dir) / (hashlib.sha256(f"{job_id}\n{model}".encode()).hexdigest() + ".json")
 
 
-def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_dir=None, job_id=None):
+def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_dir=None, job_id=None, company_context="", ad_text=None):
     if profile_data:
         match_context = build_match_context_from_profile_data(jd_text, profile_data)
     else:
         match_context = build_match_context(jd_text, profile_text)
     match_context["_jd_text"] = jd_text
+    source = jd_text if ad_text is None else ad_text
     system_with_profile = SCORER_SYSTEM + "\n\nCandidate profile:\n" + profile_text
+    context_block = f"\n\n{company_context.strip()}" if company_context and company_context.strip() else ""
     user_msg = (
         "Structured candidate/JD match context:\n\n"
         f"{format_match_context(match_context)}\n\n"
-        f"Analyze this job posting:\n\n{jd_text}"
+        f"Analyze this job posting:\n\n{jd_text}{context_block}"
     )
 
     # Phase 1: parallel scoring — skip models with a cached result from a previous attempt
@@ -402,44 +396,66 @@ def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_
             cp = _scorer_cache_path(cache_dir, job_id, model)
             if cp.exists():
                 try:
-                    cached = json.loads(cp.read_text(encoding="utf-8"))
+                    cached = check_analysis(json.loads(cp.read_text(encoding="utf-8")))
+                    cached = normalize_quote_items(with_inline_quotes(cached), source)
                     sc = cached.get("scorecard", {})
                     avg = round(sum(v.get("score", 0) for v in sc.values()) / max(len(sc), 1), 2)
-                    log(f"[ensemble] {job_label} | scorer {model.split('/')[-1]} | avg={avg} (cached)")
+                    dim_str = " ".join(f"{k[:4]}={v.get('score')}" for k, v in sc.items())
+                    verdict = cached.get("verdict", "?")
+                    blockers = len(cached.get("blockers", []))
+                    log(f"[ensemble] {job_label} | scorer {model.split('/')[-1]} | avg={avg} verdict={verdict} blockers={blockers} | {dim_str} (cached)")
                     return model, cached
                 except Exception:
-                    pass  # corrupt cache — re-run
+                    pass  # corrupt or invalid cache — re-run
         raw = call_model(model, system_with_profile, user_msg)
-        parsed = strip_json(raw)
+        parsed = parse_analysis(raw, source)
         if cache_dir and job_id:
             cp = _scorer_cache_path(cache_dir, job_id, model)
             cp.write_text(json.dumps(parsed, ensure_ascii=False), encoding="utf-8")
         sc = parsed.get("scorecard", {})
         avg = round(sum(v.get("score", 0) for v in sc.values()) / max(len(sc), 1), 2)
-        log(f"[ensemble] {job_label} | scorer {model.split('/')[-1]} | avg={avg}")
+        dim_str = " ".join(f"{k[:4]}={v.get('score')}" for k, v in sc.items())
+        verdict = parsed.get("verdict", "?")
+        blockers = len(parsed.get("blockers", []))
+        log(f"[ensemble] {job_label} | scorer {model.split('/')[-1]} | avg={avg} verdict={verdict} blockers={blockers} | {dim_str}")
         return model, parsed
 
-    scorer_results = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(SCORERS)) as pool:
-        futures = {pool.submit(run_scorer, m): m for m in SCORERS}
-        for f in concurrent.futures.as_completed(futures):
-            model = futures[f]
-            try:
-                _, parsed = f.result()
-                scorer_results.append({"model": model, "result": parsed})
-            except Exception as e:
-                log(f"[ensemble] {job_label} | scorer {model.split('/')[-1]} | error: {e}")
+    # Each scorer that fails is replaced by the next model of the pool
+    scorer_results, failed = [], set()
+    candidates = with_fallbacks(SCORERS)
+    while candidates and len(scorer_results) < len(SCORERS):
+        missing = len(SCORERS) - len(scorer_results)
+        batch, candidates = candidates[:missing], candidates[missing:]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(batch)) as pool:
+            futures = {pool.submit(run_scorer, m): m for m in batch}
+            for f in concurrent.futures.as_completed(futures):
+                model = futures[f]
+                try:
+                    _, parsed = f.result()
+                    scorer_results.append({"model": model, "result": parsed})
+                except Exception as e:
+                    failed.add(model)
+                    log(f"[ensemble] {job_label} | scorer {model.split('/')[-1]} | error: {e}")
 
-    if not scorer_results:
-        raise RuntimeError("All scorers failed")
+    if len(scorer_results) < MIN_SCORERS:
+        raise RuntimeError(f"Not enough scorers: {len(scorer_results)} answered, {MIN_SCORERS} required")
 
-    # Phase 2: synthesis — also cacheable
-    synth_cache_path = (_scorer_cache_path(cache_dir, job_id, f"{SYNTHESIZER}__synthesis") if cache_dir and job_id else None)
+    # Phase 2: synthesis — also cacheable, as long as it comes from these very analyses
+    scorer_results.sort(key=lambda r: r["model"])
+    scorer_quotes = {}
+    for scorer in scorer_results:
+        for excerpts in scorer["result"]["_quotes"].values():
+            for label, quote in excerpts.items():
+                scorer_quotes.setdefault(" ".join(label.casefold().split()), quote)
+    inputs = hashlib.sha256(json.dumps(scorer_results, sort_keys=True).encode()).hexdigest()
+    synth_cache_path = (_scorer_cache_path(cache_dir, job_id, "synthesis") if cache_dir and job_id else None)
     synthesis = None
     if synth_cache_path and synth_cache_path.exists():
         try:
-            synthesis = json.loads(synth_cache_path.read_text(encoding="utf-8"))
-            log(f"[ensemble] {job_label} | synthesis (cached)")
+            cached = check_analysis(json.loads(synth_cache_path.read_text(encoding="utf-8")))
+            if cached.get("_inputs") == inputs:
+                synthesis = normalize_quote_items(with_inline_quotes(cached), source)
+                log(f"[ensemble] {job_label} | synthesis (cached)")
         except Exception:
             synthesis = None
 
@@ -447,34 +463,62 @@ def ensemble_analyze(jd_text, profile_text, job_label, profile_data=None, cache_
         analyses_text = ""
         for i, r in enumerate(scorer_results, 1):
             analyses_text += f"\n\n--- Analysis {i} ({r['model'].split('/')[-1]}) ---\n"
-            analyses_text += json.dumps(r["result"], ensure_ascii=False, indent=2)
+            analyses_text += json.dumps(with_inline_quotes(r["result"]), ensure_ascii=False)
 
         synth_user = (
             "Structured candidate/JD match context:\n\n"
             f"{format_match_context(match_context)}\n\n"
-            f"Job posting:\n\n{jd_text}\n\nIndependent analyses to synthesize:{analyses_text}"
+            f"Job posting:\n\n{jd_text}{context_block}\n\nIndependent analyses to synthesize:{analyses_text}"
         )
         synth_system = SYNTHESIS_SYSTEM + "\n\nCandidate profile:\n" + profile_text
 
-        log(f"[ensemble] {job_label} | synthesizing with {SYNTHESIZER.split('/')[-1]}…")
-        synth_retries = 3
-        for synth_attempt in range(1, synth_retries + 1):
-            synth_raw = call_model(SYNTHESIZER, synth_system, synth_user, max_tokens=2000, temperature=0.1)
+        # Then the models that just answered; those that just failed come last
+        answered = [r["model"] for r in scorer_results]
+        synth_candidates = sorted(with_fallbacks([SYNTHESIZER, *answered]), key=lambda m: m in failed)
+        for synth_model in synth_candidates:
+            log(f"[ensemble] {job_label} | synthesizing with {synth_model.split('/')[-1]}…")
+            synth_raw = ""
             try:
-                synthesis = strip_json(synth_raw)
+                synth_raw = call_model(synth_model, synth_system, synth_user, temperature=0.1)
+                synthesis = parse_analysis(synth_raw, source)
+                synthesis.update(_synthesizer=synth_model, _inputs=inputs)
                 if synth_cache_path:
                     synth_cache_path.write_text(json.dumps(synthesis, ensure_ascii=False), encoding="utf-8")
                 break
             except Exception as e:
-                if synth_attempt == synth_retries:
-                    raise
-                log(f"[ensemble] {job_label} | synthesis JSON parse error (attempt {synth_attempt}/{synth_retries}): {e} | retrying…")
+                synthesis = None
+                log(f"[ensemble] {job_label} | synthesis failed with {synth_model.split('/')[-1]}: {e}")
+                if synth_raw:
+                    log(f"[ensemble] {job_label} | synthesis raw (first 3000 chars): {synth_raw[:3000]}".replace("\n", "↵"))
+        if synthesis is None:
+            raise RuntimeError(f"Synthesis failed with {len(synth_candidates)} models")
         log(f"[ensemble] {job_label} | synthesis done")
 
+    for group in TEXT_GROUPS:
+        for label in synthesis.get(group, []):
+            key = " ".join(label.casefold().split())
+            if key in scorer_quotes:
+                synthesis["_quotes"][group].setdefault(label, scorer_quotes[key])
+    synthesis["_models"] = {
+        "scorers": [r["model"] for r in scorer_results],
+        "synthesizer": synthesis.pop("_synthesizer", None),
+    }
     return synthesis, match_context
 
 
 MAX_JOB_CONCURRENCY = int(os.environ.get("ENSEMBLE_JOB_CONCURRENCY", "1"))
+
+
+def _location_rejection(reason, pipeline_tag):
+    """Analysis of an ad ruled out by its location alone: same shape as a scored one, without a scorecard."""
+    blocker = f"Geographic mismatch: {reason}"
+    return {
+        "score": 0, "score_5": 1.0, "verdict": "no", "application_recommendation": "do_not_apply",
+        "role_summary": {"tldr": f"Not analyzed by the models. {reason}"},
+        "gaps": [{"gap": blocker, "severity": "high", "blocker": True, "mitigation": ""}],
+        "blockers": [blocker], "forces": [], "faiblesses": [], "tool_match": [],
+        "pipeline": pipeline_tag, "models": [],
+    }
 
 
 def _process_one_job(idx, line, profile_text, profile_data, pipeline_tag, cache_dir):
@@ -491,27 +535,39 @@ def _process_one_job(idx, line, profile_text, profile_data, pipeline_tag, cache_
     job_id = job.get("job_id", "?")
     title = job.get("title", "?")
     job_label = f"#{i} {source_key} | {title}"
+    cache_id = f"ad-quotes-v2|{provider}|{source_key}|{job_id}"
     jd_parse_error = job.get("parse_error") or None
-    if USE_JSONLD_INPUT:
-        jd_text = to_jsonld(job, _first_target_role(profile_data))
-    else:
-        jd_text = job.get("jd_text", "").strip()
+    jd_text = job.get("jd_text", "").strip()
 
     if not jd_text:
         log(f"[ensemble-batch] {job_label} | empty jd_text")
         return idx, None, "empty"
 
-    log(f"[ensemble-batch] {job_label} | start | jd_chars={len(jd_text)} jsonld={USE_JSONLD_INPUT}")
+    # An ad that could not be read, or whose text was pasted by hand, may say more than its location field
+    reason = None if jd_parse_error or job.get("manual_jd") else foreign_location(
+        [job.get("location"), job.get("catalog_location"), job.get("applicant_location")], (profile_data or {}).get("profile.yml", ""))
+    if reason:
+        log(f"[ensemble-batch] {job_label} | skipped, no model called | {reason}")
+        return idx, {
+            "provider": provider, "source_key": source_key, "job_id": job_id, "title": title,
+            "status": "ok", "elapsed": 0, "ruled_out_by_location": True,
+            "analysis": _location_rejection(reason, pipeline_tag),
+        }, "ok"
+
+    log(f"[ensemble-batch] {job_label} | start | jd_chars={len(jd_text)}")
     t0 = time.time()
     try:
         synthesis, match_context = ensemble_analyze(
             jd_text, profile_text, job_label, profile_data=profile_data,
-            cache_dir=cache_dir, job_id=job_id,
+            cache_dir=cache_dir, job_id=cache_id,
+            company_context=job.get("company_context", ""),
+            ad_text=posting_quote_source(job),
         )
         scorecard = synthesis.get("scorecard", {})
         score_100 = score_to_100(scorecard)
         score_5 = round(1.0 + (4.0 * score_100 / 100.0), 1)
         blockers = synthesis.get("blockers", [])
+        quotes = synthesis["_quotes"]
         verdict = synthesis.get("verdict", "yes")
         recommendation = infer_recommendation(score_5)
 
@@ -525,12 +581,17 @@ def _process_one_job(idx, line, profile_text, profile_data, pipeline_tag, cache_
             "scorecard": scorecard,
             "tool_match": synthesis.get("tool_match", []),
             "forces": synthesis.get("forces", []),
+            "evidence": [{"requirement": label, "ad_quote": quotes["forces"].get(label, "")}
+                         for label in synthesis.get("forces", [])],
+            "blocker_quotes": quotes["blockers"],
             "faiblesses": synthesis.get("faiblesses", []),
-            "gaps": [{"gap": f, "severity": "medium", "blocker": False, "mitigation": ""} for f in synthesis.get("faiblesses", [])],
+            "gaps": [{"gap": label, "ad_quote": quotes["faiblesses"].get(label, ""), "severity": "medium", "blocker": False, "mitigation": ""}
+                     for label in synthesis.get("faiblesses", [])],
             "blockers": blockers,
             "standout_differentiator": synthesis.get("remarques", ""),
             "remarques": synthesis.get("remarques", ""),
             "pipeline": pipeline_tag,
+            "models": synthesis["_models"],
             **({"jd_parse_error": jd_parse_error} if jd_parse_error else {}),
         }
         analysis = apply_match_guardrails(analysis, match_context)
@@ -551,11 +612,9 @@ def _process_one_job(idx, line, profile_text, profile_data, pipeline_tag, cache_
         }
         log(f"[ensemble-batch] {job_label} | done | score={score_100} verdict={verdict} elapsed={row['elapsed']}s")
         # Clean up scorer cache now that the job succeeded
-        for m in SCORERS:
-            try: _scorer_cache_path(cache_dir, job_id, m).unlink(missing_ok=True)
+        for m in [*with_fallbacks(SCORERS), "synthesis"]:
+            try: _scorer_cache_path(cache_dir, cache_id, m).unlink(missing_ok=True)
             except Exception: pass
-        try: _scorer_cache_path(cache_dir, job_id, f"{SYNTHESIZER}__synthesis").unlink(missing_ok=True)
-        except Exception: pass
         return idx, row, "ok"
     except Exception as e:
         log(f"[ensemble-batch] {job_label} | error: {e}")

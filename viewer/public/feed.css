@@ -1122,7 +1122,13 @@ body {
 .gap-list li[data-severity="blocker"]::before { background: var(--danger); opacity: 1; width: 18px; }
 .gap-list li[data-severity="high"]::before    { background: var(--danger); opacity: 0.9; }
 .gap-list li[data-severity="medium"]::before  { background: #d97706; opacity: 0.8; }
-.gap-content { display: flex; flex-direction: column; gap: 3px; }
+.gap-content { display: flex; flex-direction: column; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.ad-quote {
+  border-left: 2px solid var(--line);
+  padding-left: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
 .gap-mitigation {
   font-size: 11.5px;
   color: var(--muted);
@@ -1312,7 +1318,7 @@ body {
   color: var(--muted);
   font-family: "JetBrains Mono", ui-monospace, monospace;
 }
-.jd-field-value { font-size: 13px; color: var(--ink-2); line-height: 1.5; }
+.jd-field-value { white-space: pre-line; font-size: 13px; color: var(--ink-2); line-height: 1.5; }
 .jd-field-list {
   margin: 0;
   padding-left: 1.1rem;
@@ -1335,6 +1341,16 @@ body {
 }
 .jd-loading { text-align: center; color: var(--muted); padding: 2rem 0; font-size: 13px; }
 .jd-error { color: var(--danger); font-size: 13px; }
+
+/* ── Company context enrichment ──────────────────────────────── */
+.enrich-block { margin-bottom: 10px; }
+.enrich-block-header { margin-bottom: 4px; }
+.enrich-block-body { font-size: 12px; line-height: 1.55; color: var(--ink-2); white-space: pre-wrap; }
+.enrich-tag { display: inline-block; font-size: 10px; font-weight: 600; letter-spacing: .04em;
+  text-transform: uppercase; padding: 1px 6px; border-radius: 3px; }
+.enrich-tag--jd      { background: #e8f4fd; color: #2563eb; }
+.enrich-tag--glassdoor { background: #e8f7ee; color: #16a34a; }
+.enrich-tag--levels  { background: #fef3e2; color: #d97706; }
 
 
 /* ── Multi-run panel ─────────────────────────────────────────── */
@@ -1419,14 +1435,16 @@ body {
 }
 @media (max-width: 720px) {
   .app { padding: 24px 16px 80px; }
-  .job-card { grid-template-columns: 1fr; gap: 14px; }
+  .app-header, .queue-btn-wrap, .job-footer { flex-wrap: wrap; }
+  .filter-group--include, .filter-group--exclude { grid-column: auto; }
+  .job-card { overflow-wrap: anywhere; grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .job-rail { padding-left: 0; border-left: none; border-top: 1px dashed var(--line); padding-top: 14px; align-items: flex-start; }
   .job-card.fav .job-rail { border-top-color: var(--accent-line); }
   .company-row { justify-content: flex-start; }
   .card-sc-row { grid-template-columns: 48px 1fr 28px; }
   .job-content { grid-template-columns: 1fr; }
   .side-panel { width: 100vw; }
-  .filters-grid { grid-template-columns: 1fr; }
+  .filters-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* ── JD parse warning banner ────────────────────────────────── */

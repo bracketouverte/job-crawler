@@ -27,7 +27,6 @@ export type SourceEntry = IdentifierSource | WorkdaySource;
 export type SourceFile = {
   provider: Provider;
   url_template?: string;
-  jobid_template?: string;
   companies: SourceEntry[];
 };
 
@@ -47,6 +46,8 @@ export type NormalizedJob = {
   job_url: string | null;
   fetched_at: string;
   skill_tier?: string | null;
+  /** The ad itself, in the form the viewer stores it (ParsedJobPost). */
+  parsed_jd?: Record<string, unknown> | null;
 };
 
 export type CrawlFailure = {
@@ -94,7 +95,8 @@ export type CrawlContext = {
   fetchedAt: () => string;
   maxJobsPerSource?: number;
   urlTemplate?: string;
-  jobIdTemplate?: string;
+  /** Call when the returned jobs are not the whole list: the missing ones then stay in the catalog. */
+  markIncomplete: (reason: string) => void;
 };
 
 export type ProviderCrawler = {

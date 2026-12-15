@@ -62,7 +62,7 @@ docker compose run --rm matcher \
 Dry run:
 
 ```bash
-docker compose run --rm matcher --dry-run --model meta/llama-4-maverick-17b-128e-instruct -p /app
+docker compose run --rm matcher --dry-run -p /app
 ```
 
 Full-fit ensemble pipeline:
@@ -80,7 +80,7 @@ docker compose run --rm matcher \
 ## Environment
 
 - `NVIDIA_API_KEY`
-- `NVIDIA_MODEL` default: `meta/llama-4-maverick-17b-128e-instruct`
+- `NVIDIA_MODEL` default: first model of `models.json`
 
 These are forwarded by `docker-compose.yml`.
 

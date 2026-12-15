@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import Database from "better-sqlite3";
-import { NormalizedJob } from "./types.js";
+import { NormalizedJob, Provider } from "./types.js";
 import { classifyTier, canonicalizeEmploymentType } from "./normalizers.js";
 import { resolveCoords } from "./geo.js";
 
@@ -34,7 +34,7 @@ export class CatalogStore {
   private readonly db: ReturnType<typeof Database>;
   private readonly upsertOne: ReturnType<ReturnType<typeof Database>["prepare"]>;
   private readonly insertMany: (rows: NormalizedJob[], runId: string) => void;
-  private readonly deleteMissingStatement: ReturnType<ReturnType<typeof Database>["prepare"]>;
+  private readonly deleteMissingStatement: Database.Statement<[string, string, string]>;
   private readonly selectAllStatement: ReturnType<ReturnType<typeof Database>["prepare"]>;
 
   constructor(dbPath: string) {
@@ -75,6 +75,7 @@ export class CatalogStore {
     this.ensureColumn("catalog_jobs", "employment_type_canonical", "TEXT");
     this.ensureColumn("catalog_jobs", "lat", "REAL");
     this.ensureColumn("catalog_jobs", "lon", "REAL");
+    this.ensureColumn("catalog_jobs", "parsed_jd", "TEXT");
 
     this.upsertOne = this.db.prepare(`
       INSERT INTO catalog_jobs (
@@ -99,7 +100,8 @@ export class CatalogStore {
         skill_tier,
         employment_type_canonical,
         lat,
-        lon
+        lon,
+        parsed_jd
       ) VALUES (
         @provider,
         @source_key,
@@ -122,26 +124,33 @@ export class CatalogStore {
         @skill_tier,
         @employment_type_canonical,
         @lat,
-        @lon
+        @lon,
+        @parsed_jd
       )
       ON CONFLICT(provider, source_key, job_id) DO UPDATE SET
         title = excluded.title,
-        location = excluded.location,
-        employment_type = excluded.employment_type,
-        compensation = excluded.compensation,
+        -- Workday's own list says "3 Locations" and never the work mode: keep what another source told us.
+        -- The iCIMS sitemap only supplies links. Keep details read from the ad.
+        location = CASE WHEN excluded.provider = 'icims' THEN COALESCE(excluded.location, location)
+          WHEN excluded.provider = 'workday' AND excluded.location GLOB '[0-9]* Locations'
+          THEN COALESCE(location, excluded.location) ELSE excluded.location END,
+        employment_type = CASE WHEN excluded.provider = 'icims' THEN COALESCE(excluded.employment_type, employment_type) ELSE excluded.employment_type END,
+        compensation = CASE WHEN excluded.provider = 'icims' THEN COALESCE(excluded.compensation, compensation) ELSE excluded.compensation END,
         department = excluded.department,
-        office = excluded.office,
+        office = CASE WHEN excluded.provider IN ('workday', 'icims') THEN COALESCE(excluded.office, office) ELSE excluded.office END,
         language = excluded.language,
-        updated_at = excluded.updated_at,
-        posted_at = excluded.posted_at,
+        updated_at = CASE WHEN excluded.provider = 'icims' THEN COALESCE(excluded.updated_at, updated_at) ELSE excluded.updated_at END,
+        posted_at = CASE WHEN excluded.provider = 'icims' THEN COALESCE(excluded.posted_at, posted_at) ELSE excluded.posted_at END,
         job_url = excluded.job_url,
         fetched_at = excluded.fetched_at,
         last_seen_at = excluded.last_seen_at,
         seen_run_id = excluded.seen_run_id,
         skill_tier = excluded.skill_tier,
-        employment_type_canonical = excluded.employment_type_canonical,
-        lat = excluded.lat,
-        lon = excluded.lon
+        employment_type_canonical = CASE WHEN excluded.provider = 'icims' THEN COALESCE(excluded.employment_type_canonical, employment_type_canonical) ELSE excluded.employment_type_canonical END,
+        lat = CASE WHEN excluded.provider = 'icims' THEN COALESCE(excluded.lat, lat) ELSE excluded.lat END,
+        lon = CASE WHEN excluded.provider = 'icims' THEN COALESCE(excluded.lon, lon) ELSE excluded.lon END,
+        -- The viewer's own reading of the whole ad holds more than ours.
+        parsed_jd = CASE WHEN parsed_jd LIKE '%"full_text":"%' THEN parsed_jd ELSE COALESCE(excluded.parsed_jd, parsed_jd) END
     `);
     this.insertMany = this.db.transaction((rows: NormalizedJob[], runId: string) => {
       const now = new Date().toISOString();
@@ -161,17 +170,20 @@ export class CatalogStore {
           posted_at: job.posted_at,
           job_url: job.job_url,
           fetched_at: job.fetched_at,
-          first_seen_at: job.posted_at ?? job.fetched_at ?? now,
+          first_seen_at: job.fetched_at ?? now,
           last_seen_at: job.fetched_at ?? now,
           seen_run_id: runId,
           raw_json: "null",
           skill_tier: job.skill_tier ?? classifyTier(job.title),
           employment_type_canonical: canonicalizeEmploymentType(job.employment_type),
           ...resolveCoords(job.location) ?? { lat: null, lon: null },
+          parsed_jd: job.parsed_jd ? JSON.stringify(job.parsed_jd) : null,
         });
       }
     });
-    this.deleteMissingStatement = this.db.prepare(`DELETE FROM catalog_jobs WHERE seen_run_id <> ?`);
+    this.deleteMissingStatement = this.db.prepare(
+      `DELETE FROM catalog_jobs WHERE provider = ? AND source_key = ? AND seen_run_id <> ?`
+    );
     this.selectAllStatement = this.db.prepare(`
       SELECT
         provider,
@@ -207,8 +219,19 @@ export class CatalogStore {
     this.insertMany(jobs, runId);
   }
 
-  finalizeRun(runId: string): void {
-    this.deleteMissingStatement.run(runId);
+  /**
+   * Remove the jobs a source no longer lists. Call it only once the source has answered: a source that
+   * refused or timed out says nothing about its jobs.
+   */
+  removeMissingJobs(provider: Provider, sourceKey: string, runId: string): void {
+    this.deleteMissingStatement.run(provider, sourceKey, runId);
+  }
+
+  /** Remove the jobs last recorded by runs with this prefix, and not since that date. */
+  removeUnseenSince(provider: Provider, runIdPrefix: string, before: string): void {
+    this.db.prepare(
+      `DELETE FROM catalog_jobs WHERE provider = ? AND seen_run_id GLOB ? || '*' AND last_seen_at < ?`
+    ).run(provider, runIdPrefix, before);
   }
 
   async exportJsonl(filePath: string): Promise<void> {

@@ -19,6 +19,7 @@ export type QueueItem = {
   subtasks: QueueSubtask[];
   attempt: number;
   max_attempts: number;
+  discord_payload?: string;
   next_retry_at?: string;
   created_at: string;
   updated_at: string;
@@ -43,6 +44,7 @@ export type JobRow = {
   parsed_jd?: string | null;
   skill_tier?: string | null;
   employment_type_canonical?: string | null;
+  office?: string | null;
   lat?: number | null;
   lon?: number | null;
   analysis?: unknown;
@@ -125,6 +127,8 @@ export type ParsedJobPost = {
   must_have_requirements?: string[];
   nice_to_have_requirements?: string[];
   technical_tools_mentioned?: string[];
+  full_text?: string | null;
+  applicant_location?: string | null;
   url?: string | null;
   provider?: string | null;
 };

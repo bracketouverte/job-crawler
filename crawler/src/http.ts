@@ -4,7 +4,9 @@ export class HttpError extends Error {
   constructor(
     message: string,
     public readonly status?: number,
-    public readonly body?: string
+    public readonly body?: string,
+    /** The site answered with an anti-bot page: asking again only makes it last. */
+    public readonly blocked = false
   ) {
     super(message);
     this.name = "HttpError";
@@ -63,6 +65,9 @@ export function createHttpClient(options: HttpOptions): HttpClient {
         if (!response.ok) {
           const body = await response.text().catch(() => "");
           const error = new HttpError(`HTTP ${response.status} for ${url}`, response.status, body);
+          if (response.headers.has("cf-mitigated")) {
+            throw new HttpError(`Blocked by the site's anti-bot page, HTTP ${response.status} for ${url}`, response.status, body, true);
+          }
           if (attempt < options.retries && transientStatuses.has(response.status)) {
             await delay(backoffMs(attempt));
             continue;
@@ -73,7 +78,7 @@ export function createHttpClient(options: HttpOptions): HttpClient {
         return response;
       } catch (error) {
         lastError = error;
-        if (error instanceof HttpError && !isTransientHttpError(error)) {
+        if (error instanceof HttpError && (error.blocked || !isTransientHttpError(error))) {
           throw error;
         }
         if (attempt >= options.retries) {
@@ -91,6 +96,9 @@ export function createHttpClient(options: HttpOptions): HttpClient {
   return {
     async getJson<T = unknown>(url: string, init?: RequestInit): Promise<T> {
       const response = await request(url, { ...init, method: "GET" });
+      if (closedAccount(url, response.url)) {
+        throw new HttpError(`Sent to the home page ${response.url} for ${url}`, 404);
+      }
       return response.json() as Promise<T>;
     },
     async postJson<T = unknown>(url: string, body: unknown, init?: RequestInit): Promise<T> {
@@ -110,6 +118,15 @@ export function createHttpClient(options: HttpOptions): HttpClient {
       return response.text();
     }
   };
+}
+
+/** BambooHR sends the list of a closed account to its own home page, with a 200. */
+function closedAccount(asked: string, answered: string): boolean {
+  if (answered === "") {
+    return false;
+  }
+  const to = new URL(answered);
+  return to.pathname === "/" && to.hostname !== new URL(asked).hostname;
 }
 
 function isTransientHttpError(error: HttpError): boolean {
